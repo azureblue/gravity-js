@@ -6,11 +6,12 @@ All-pairs O(N²) gravity in a WebGPU compute shader, rendered with WebGPU. No bu
 
 Needs a WebGPU browser (Chrome/Edge 113+, recent Firefox/Safari). ES modules need a server, so opening the file directly won't work.
 
-Four pages:
+Five pages:
 - `index.html`: all-pairs O(N²) (exact; heavy-only mode for huge N).
 - `bh.html`: Barnes–Hut O(N log N), fully on the GPU (no CPU tree build).
 - `pm.html`: particle-mesh O(N + G² log G): FFT Poisson solver; millions of bodies, forces smoothed below ~2 cells.
 - `treepm.html`: TreePM: particle-mesh for long range + Barnes–Hut tree for short range (GADGET-style).
+- `cpu.html`: all-pairs on the CPU: C++ compiled to WebAssembly SIMD, one Web Worker per core (WebGPU only draws).
 
 ## Barnes–Hut (`bh.html`)
 
@@ -88,6 +89,21 @@ Accuracy vs spline-softened direct sums (20K clustered bodies, ε = 0.02, grid 2
 Speed vs Barnes–Hut at equal accuracy (GPU ms/step): ~2% error: BH 12.5 / TreePM 15.3 (65K),
 53 / 63 (262K); ~1% error: BH 27 / TreePM 17 (65K), 126 / 72 (262K).
 
+## CPU all-pairs (`cpu.html`)
+
+`src/cpu/nbody.cpp`: freestanding C++ (no libc) compiled with clang to wasm32 + SIMD128, built with
+`make -C src/cpu` (same flags as test-world's mesher; the compiled `nbody.wasm` is checked in). SIMD uses clang
+vector extensions (`vector_size(16)` and `__builtin_wasm_sqrt_f32x4`), since a freestanding toolchain
+has no `wasm_simd128.h`. Positions are turned into x/y/z/m arrays so 4 sources share one vector; each
+pass over the sources serves 2 targets. Same physics as the GPU page (Plummer softening, symplectic Euler).
+
+Each Web Worker owns a slice of the bodies (velocities stay in its WebAssembly memory) and computes it
+against all n per step; positions are copied to the workers each step (no SharedArrayBuffer, which needs
+cross-origin isolation headers). Stepping and drawing are decoupled, so drawing stays at 60 FPS.
+
+i7-7700 (4 cores / 8 threads), 8K bodies: 0.91 G interactions/s on 1 thread, 2.86 on 4, 3.51 on 8,
+vs ~8 G/s for the GPU all-pairs kernel on its HD 630.
+
 ## Portability and autotuning
 
 Nothing is tuned for one GPU. Kernel variants whose relative speed depends on the hardware are measured
@@ -126,6 +142,7 @@ compute vs. render, using timestamp queries.
 - `src/bh/`: Barnes–Hut simulation, kernels and page script (reuses the renderer, camera, presets, timer).
 - `src/pm/`: particle-mesh simulation, kernels and page script (same reuse).
 - `src/treepm/`: TreePM short-range kernel, simulation (composes `src/bh` and `src/pm`) and page script.
+- `src/cpu/`: C++ kernel + Makefile, Web Worker, page script.
 - `src/main.js`: UI, input, main loop.
 
 ## Ready for 3D
