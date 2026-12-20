@@ -413,7 +413,17 @@ ${params}
 @group(0) @binding(4) var<storage, read_write> posOut: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> velOut: array<vec4f>;
 @group(0) @binding(6) var<storage, read_write> counter: array<atomic<u32>, 4>;
-@group(0) @binding(7) var<storage, read> escape: array<u32>;
+
+// Escape ("rope") of any node. Internal nodes keep it in their record's .w;
+// leaf escapes are stored after the 2(n-1) internal records, 4 per vec4u.
+fn escapeOf(node: u32) -> u32 {
+  let leafBase = params.n - 1u;
+  if (node >= leafBase) {
+    let k = node - leafBase;
+    return nodes[2u * leafBase + (k >> 2u)][k & 3u];
+  }
+  return nodes[2u * node + 1u].w;
+}
 
 var<workgroup> wgCount: atomic<u32>;
 
@@ -451,7 +461,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id)
         count += 1u;
       } else {
         for (var c = 0u; c < 2u; c++) {
-          let child = select(b.z, escape[b.z], c == 1u); // right = escape[left]
+          let child = select(b.z, escapeOf(b.z), c == 1u); // right = escape(left)
           if (child >= leafBase) {
             let q = posIn[child - leafBase];
             let dq = q.xyz - p.xyz;
@@ -498,7 +508,17 @@ ${params}
 @group(0) @binding(4) var<storage, read_write> posOut: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> velOut: array<vec4f>;
 @group(0) @binding(6) var<storage, read_write> counter: array<atomic<u32>, 4>;
-@group(0) @binding(7) var<storage, read> escape: array<u32>;
+
+// Escape ("rope") of any node. Internal nodes keep it in their record's .w;
+// leaf escapes are stored after the 2(n-1) internal records, 4 per vec4u.
+fn escapeOf(node: u32) -> u32 {
+  let leafBase = params.n - 1u;
+  if (node >= leafBase) {
+    let k = node - leafBase;
+    return nodes[2u * leafBase + (k >> 2u)][k & 3u];
+  }
+  return nodes[2u * node + 1u].w;
+}
 
 const G: u32 = ${FORCE_WG}u;
 const STACK_CAP: u32 = ${GROUP_STACK_CAP}u;
@@ -594,7 +614,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u,
         pushList(a); // far from the whole group: one mass
       } else {
         for (var c = 0u; c < 2u; c++) {
-          let child = select(b.z, escape[b.z], c == 1u); // right = escape[left]
+          let child = select(b.z, escapeOf(b.z), c == 1u); // right = escape(left)
           if (child >= leafBase) {
             pushList(posIn[child - leafBase]);
           } else {
@@ -624,20 +644,21 @@ fn main(@builtin(global_invocation_id) gid: vec3u,
 }
 `;
 
-// Ropes for stackless traversal: escape[node] is where to continue after node
-// is done (accepted, or its subtree finished): the right sibling of the
+// Ropes for stackless traversal: the escape of a node is where to continue
+// after it is done (accepted, or its subtree finished): the right sibling of the
 // nearest ancestor-or-self that is a left child; END past the root.
-// One thread per node, internal and leaf (2n - 1 in total).
+// One thread per node, internal and leaf (2n - 1 in total). Stored in the node
+// buffer (see escapeOf), so traversal kernels need no extra binding.
 export const escapeWGSL = /* wgsl */ `
 ${params}
 @group(0) @binding(1) var<storage, read> children: array<vec2u>;
 @group(0) @binding(2) var<storage, read> parent: array<u32>;
-@group(0) @binding(3) var<storage, read_write> escape: array<u32>;
-@group(0) @binding(4) var<storage, read_write> nodes: array<vec4u>;
+@group(0) @binding(4) var<storage, read_write> nodeWords: array<u32>; // the nodes buffer, as u32
 
 @compute @workgroup_size(${WG})
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   let u = gid.x;
+  let leafBase = params.n - 1u;
   if (u >= 2u * params.n - 1u) { return; }
   var cur = u;
   var esc = ${END}u;
@@ -651,10 +672,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
     cur = par;
   }
-  escape[u] = esc;
-  // Internal nodes also keep it in their record (replacing the right child,
-  // which is always escape[left child]), saving a memory read per visit.
-  if (u + 1u < params.n) { nodes[2u * u + 1u].w = esc; }
+  if (u < leafBase) {
+    // Internal: replaces .w of the record (the right child, which is escape(left)).
+    nodeWords[(2u * u + 1u) * 4u + 3u] = esc;
+  } else {
+    nodeWords[2u * leafBase * 4u + (u - leafBase)] = esc;
+  }
 }
 `;
 
@@ -670,8 +693,18 @@ ${params}
 @group(0) @binding(4) var<storage, read_write> posOut: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> velOut: array<vec4f>;
 @group(0) @binding(6) var<storage, read_write> counter: array<atomic<u32>, 4>;
-@group(0) @binding(7) var<storage, read> escape: array<u32>;
-@group(0) @binding(8) var<storage, read> ranges: array<vec2u>;
+
+// Escape ("rope") of any node. Internal nodes keep it in their record's .w;
+// leaf escapes are stored after the 2(n-1) internal records, 4 per vec4u.
+fn escapeOf(node: u32) -> u32 {
+  let leafBase = params.n - 1u;
+  if (node >= leafBase) {
+    let k = node - leafBase;
+    return nodes[2u * leafBase + (k >> 2u)][k & 3u];
+  }
+  return nodes[2u * node + 1u].w;
+}
+@group(0) @binding(7) var<storage, read> ranges: array<vec2u>;
 
 var<workgroup> wgCount: atomic<u32>;
 
@@ -698,7 +731,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id)
         let r = inverseSqrt(dot(d, d) + eps2); // self: d = 0 -> no force
         acc += d * (q.w * r * r * r);
         count += 1u;
-        node = escape[node];
+        node = escapeOf(node);
         continue;
       }
       let a = bitcast<vec4f>(nodes[2u * node]);

@@ -6,10 +6,11 @@ All-pairs O(N²) gravity in a WebGPU compute shader, rendered with WebGPU. No bu
 
 Needs a WebGPU browser (Chrome/Edge 113+, recent Firefox/Safari). ES modules need a server, so opening the file directly won't work.
 
-Three pages:
+Four pages:
 - `index.html`: all-pairs O(N²) (exact; heavy-only mode for huge N).
 - `bh.html`: Barnes–Hut O(N log N), fully on the GPU (no CPU tree build).
 - `pm.html`: particle-mesh O(N + G² log G): FFT Poisson solver; millions of bodies, forces smoothed below ~2 cells.
+- `treepm.html`: TreePM: particle-mesh for long range + Barnes–Hut tree for short range (GADGET-style).
 
 ## Barnes–Hut (`bh.html`)
 
@@ -25,11 +26,11 @@ Every step runs entirely in compute shaders (`src/bh/shaders.js`):
    (atomic flag) computes the parent; child data is exchanged through atomics
 7. **escape**: "rope" per node: where to continue once it's done (stackless traversal)
 8. **force**: a node is one mass if `|com − p| > size/θ + |com − box center|`; then kick + drift. Traversal modes:
-   - *ropes* (default): stackless per-body walk; opened nodes with ≤ 8 bodies are summed directly over their
+   - *ropes*: stackless per-body walk; opened nodes with ≤ leaf-size bodies are summed directly over their
      contiguous sorted range (leaf buckets)
    - *stack*: per-body walk with a private stack
    - *group*: 64 neighbouring bodies walk together and share an interaction list (Bonsai-style); ~3× more
-     accurate at the same θ, but slower on Intel iGPUs (many barriers and shared atomics)
+     accurate at the same θ; many barriers and shared atomics, so its speed varies most between GPUs
 
 GPU time per step on Intel HD 630 (galaxy, θ = 0.8, ropes): 32K ≈ 5.3 ms, 65K ≈ 10–15 ms, 131K ≈ 28 ms.
 At θ = 1.0: 4.1 / 10.0 / 22 ms. All-pairs at 32K is ≈ 134 ms per step.
@@ -60,6 +61,32 @@ Against direct summation (20K bodies, softening 0.02): rms force error 0.85% at 
 Intel HD 630, G = 512: 262K bodies ≈ 9.5 ms/step (60 FPS); 1M bodies ≈ 18 ms/step (~35 FPS), where
 the atomic mass deposit (≈ 10 ms) is the bottleneck.
 
+## TreePM (`treepm.html`)
+
+Gravity is split at scale r_s = max(1.25 cells, 2.8ε / 5), u = r / 2r_s:
+
+- **long range** (`src/pm`, rs > 0): Green's function −erf(u)/r (smooth, unsoftened), divided by the CIC
+  window W(k)² in Fourier space (deconvolution; safe because the long-range kernel vanishes near Nyquist)
+- **short range** (`src/treepm/shaders.js`): Barnes–Hut rope walk over the same tree with
+  a = m d (spline(r) − L(r)), where spline is GADGET-2's cubic-spline softening (exactly Newtonian beyond
+  2.8ε, ε = slider value as Plummer-equivalent) and L(r) = (erf u − 2u/√π e^{−u²})/r³ is the grid's part,
+  tabulated in r² and copied to shared memory. Nodes whose bodies are all beyond r_cut = 5 r_s are skipped.
+
+Things that mattered (found while testing on an Intel HD 630, but not specific to it):
+- splitting the *softened* potential (−erf/√(r²+ε²)) is wrong: its long part is repulsive at small r;
+  split 1/r and soften only the short part, with a compact-support softening
+- tabulate only the smooth long-range factor; computing the steep 1/r³ part from a table is inaccurate
+- particles are Morton-sorted for the tree, which made the CIC deposit 5× slower (atomic contention);
+  the deposit visits bodies in a scrambled order (odd multiplier mod 2^k)
+- dynamic indexing into a uniform array was slow (the table is copied to shared memory instead)
+
+Accuracy vs spline-softened direct sums (20K clustered bodies, ε = 0.02, grid 256): rms force error
+0.75% at θ = 0.6, 2% at θ = 0.8, 2.6% at θ = 1.0, about a third of plain Barnes–Hut at the same θ
+(2.1% at θ = 0.6). With a dominant central mass: ~0.9% (≤ 0.2% with r_s = 2 cells).
+
+Speed vs Barnes–Hut at equal accuracy (GPU ms/step): ~2% error: BH 12.5 / TreePM 15.3 (65K),
+53 / 63 (262K); ~1% error: BH 27 / TreePM 17 (65K), 126 / 72 (262K).
+
 ## Performance
 
 The stats panel shows the GPU name (warns if it's a software adapter) and per-frame GPU time for
@@ -82,6 +109,7 @@ compute vs. render, using timestamp queries.
 - `src/timer.js`: GPU timestamp-query timing.
 - `src/bh/`: Barnes–Hut simulation, kernels and page script (reuses the renderer, camera, presets, timer).
 - `src/pm/`: particle-mesh simulation, kernels and page script (same reuse).
+- `src/treepm/`: TreePM short-range kernel, simulation (composes `src/bh` and `src/pm`) and page script.
 - `src/main.js`: UI, input, main loop.
 
 ## Ready for 3D

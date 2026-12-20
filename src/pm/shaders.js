@@ -6,6 +6,9 @@
 //
 // Per step:
 //   deposit      CIC mass assignment, fixed-point u32 atomics (no float atomics in WGSL)
+// TreePM mode (rs > 0): Green = -erf(r / 2rs) / r (long-range part of 1/r),
+// divided by the CIC window in Fourier space (see greenDeconvolve).
+//
 //   rowsForward  FFT of the G non-zero rows (padding columns/rows are implicit zeros)
 //   transpose    G x N -> N x G (16x16 shared-memory tiles, so columns become contiguous rows)
 //   convolveT    per (former) column: forward FFT -> multiply by FFT(Green) -> inverse FFT.
@@ -50,7 +53,7 @@ struct Params {
   eps: f32,          // softening in the Green's function
   lightMass: f32,    // mass on the grid (for bodies outside it)
   center: vec2f,     // box center (for bodies outside the grid)
-  _p1: f32,
+  rs: f32,           // > 0: TreePM long-range split scale (Green = -erf(r / 2rs) / r)
   _p2: f32,
 };
 
@@ -142,8 +145,13 @@ fn cic(p: vec2f) -> vec4f {
 
 @compute @workgroup_size(WG)
 fn deposit(@builtin(global_invocation_id) gid: vec3u) {
-  let i = gid.x;
-  if (i >= params.count || i < params.heavy) { return; }
+  if (gid.x >= params.count) { return; }
+  // When N is a power of two, visit bodies in a scrambled order (odd multiplier
+  // mod 2^k is a bijection): if bodies are spatially sorted (TreePM), neighbouring
+  // threads would otherwise hit the same cells and serialize on the atomics.
+  let n = params.count;
+  let i = select(gid.x, (gid.x * 2654435761u) & (n - 1u), (n & (n - 1u)) == 0u);
+  if (i < params.heavy) { return; }
   let p = posR[i];
   let c = cic(p.xy);
   let ix = i32(c.x);
@@ -233,6 +241,13 @@ fn rowsInverse(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) 
 
 // ---------------- Green's function (once per grid / softening change) ----------------
 
+// erf via Abramowitz & Stegun 7.1.26 (|error| < 1.5e-7). WGSL has no erf.
+fn erfApprox(x: f32) -> f32 {
+  let t = 1.0 / (1.0 + 0.3275911 * abs(x));
+  let y = 1.0 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * exp(-x * x);
+  return select(-y, y, x >= 0.0);
+}
+
 @compute @workgroup_size(WG)
 fn greenFill(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.x;
@@ -241,7 +256,34 @@ fn greenFill(@builtin(global_invocation_id) gid: vec3u) {
   let j = idx / N;
   let dx = f32(min(i, N - i)) * params.h;
   let dy = f32(min(j, N - j)) * params.h;
-  greenRW[idx] = vec2f(-inverseSqrt(dx * dx + dy * dy + params.eps * params.eps), 0.0);
+  let r2 = dx * dx + dy * dy;
+  var g: f32;
+  if (params.rs > 0.0) {
+    // Long-range part (TreePM): -erf(r / 2rs) / r, unsoftened and smooth
+    // (-> -1 / (rs sqrt(pi)) at r = 0). The tree supplies everything else.
+    let r = sqrt(r2);
+    g = select(-erfApprox(r / (2.0 * params.rs)) / r, -1.0 / (params.rs * 1.7724539), r < 1e-12);
+  } else {
+    g = -inverseSqrt(r2 + params.eps * params.eps); // softened 1/r
+  }
+  greenRW[idx] = vec2f(g, 0.0);
+}
+
+// TreePM only: divide FFT(Green) by W(k)^2, W = CIC window sinc^2(kx h/2) sinc^2(ky h/2),
+// undoing the smoothing of mass assignment and force interpolation. Safe because
+// the long-range Green's function is ~0 near the Nyquist frequency.
+fn sinc(x: f32) -> f32 { return select(sin(x) / x, 1.0, abs(x) < 1e-6); }
+
+@compute @workgroup_size(WG)
+fn greenDeconvolve(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= N * N) { return; }
+  let i = idx % N;
+  let j = idx / N;
+  let sx = sinc(PI * f32(min(i, N - i)) / f32(N));
+  let sy = sinc(PI * f32(min(j, N - j)) / f32(N));
+  let w = sx * sx * sy * sy;
+  greenRW[idx] = greenRW[idx] / (w * w);
 }
 
 @compute @workgroup_size(WG)

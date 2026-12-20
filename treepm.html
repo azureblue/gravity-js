@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>N-body gravity · TreePM (WebGPU)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #ddd; overflow: hidden;
+    font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: grab; touch-action: none; }
+  canvas.dragging { cursor: grabbing; }
+  #panel { position: fixed; top: 10px; left: 10px; width: 250px; padding: 10px 12px;
+    background: rgba(18, 20, 28, 0.82); border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 8px; backdrop-filter: blur(6px); user-select: none; }
+  #panel.hidden { display: none; }
+  #panel h1 { font-size: 13px; margin: 0 0 8px; font-weight: 600; color: #fff; }
+  .row { display: grid; grid-template-columns: 82px 1fr 46px; align-items: center; gap: 6px; margin: 5px 0; }
+  .row.two { grid-template-columns: 82px 1fr; }
+  .row output { text-align: right; font-variant-numeric: tabular-nums; color: #aab; }
+  select { min-width: 0; width: 100%; }
+  select, button { background: #262a36; color: #eee; border: 1px solid #3a3f4e; border-radius: 4px; padding: 3px 6px; font: inherit; }
+  button { cursor: pointer; }
+  button:hover { background: #31364a; }
+  input[type=range] { width: 100%; accent-color: #8ab4ff; }
+  .buttons { display: flex; gap: 6px; margin: 8px 0; }
+  .buttons button { flex: 1; }
+  #stats { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08);
+    font-variant-numeric: tabular-nums; color: #9ab; white-space: pre; }
+  details { margin-top: 6px; color: #aab; }
+  summary { cursor: pointer; }
+  #gpu { color: #778; margin-top: 4px; }
+  #gpu.warn { color: #f99; }
+  #nav { margin: -4px 0 8px; } #nav a { color: #8ab4ff; text-decoration: none; }
+  #help { margin-top: 6px; color: #778; }
+  #error { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    text-align: center; padding: 40px; font-size: 15px; color: #f99; }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+
+<div id="panel">
+  <h1>TreePM · WebGPU</h1>
+  <div id="nav"><a href="index.html">all-pairs</a> · <a href="bh.html">Barnes–Hut</a> · <a href="pm.html">Particle-mesh</a></div>
+  <div class="row two"><label for="preset">Scenario</label><select id="preset"></select></div>
+  <div class="row two"><label for="count">Bodies</label>
+    <select id="count">
+      <option>16384</option><option>32768</option><option selected>65536</option><option>131072</option>
+      <option>262144</option><option>524288</option><option>1048576</option>
+    </select>
+  </div>
+  <div class="buttons">
+    <button id="reset" title="R">Reset</button>
+    <button id="pause" title="Space">Pause</button>
+    <button id="fit" title="F">Fit view</button>
+  </div>
+  <div class="row"><label for="dt">Time step</label><input id="dt" type="range" min="0.0001" max="0.005" step="0.0001"><output></output></div>
+  <div class="row"><label for="substeps" title="Maximum when Auto is on">Steps/frame</label><input id="substeps" type="range" min="1" max="32" step="1" value="4"><output></output></div>
+  <div class="row"><label for="budget" title="Auto: run only as many steps per frame as fit in this much GPU time. Leave headroom (~10 ms at 60 Hz) or frames get dropped.">GPU budget</label><input id="budget" type="range" min="2" max="30" step="1" value="10"><output></output></div>
+  <div class="row two"><label for="auto">Auto steps</label><input id="auto" type="checkbox" checked></div>
+  <div class="row two"><label for="grid" title="Long-range mesh cells per side. The split scale is max(1.25 cells, 2.5 × softening); the tree handles everything within 5 split scales.">Grid</label>
+    <select id="grid"><option>128</option><option selected>256</option><option>512</option></select></div>
+  <div class="row"><label for="theta" title="Opening angle of the short-range tree walk. Measured rms force error (20K clustered bodies, softening 0.02): 0.7% at θ=0.6, 2% at θ=0.8, 2.6% at θ=1.0 — about a third of plain Barnes–Hut at the same θ.">θ (accuracy)</label><input id="theta" type="range" min="0.2" max="1.2" step="0.05" value="0.8"><output></output></div>
+  <div class="row"><label for="softening">Softening</label><input id="softening" type="range" min="0.001" max="0.1" step="0.001"><output></output></div>
+  <div class="row"><label for="G">G</label><input id="G" type="range" min="0.1" max="5" step="0.1" value="1"><output></output></div>
+  <div class="row"><label for="brightness">Brightness</label><input id="brightness" type="range" min="0.05" max="4" step="0.05" value="1"><output></output></div>
+  <div class="row"><label for="size">Point size</label><input id="size" type="range" min="0.5" max="6" step="0.25" value="1.5"><output></output></div>
+  <div class="row two"><label for="trails">Trails</label><input id="trails" type="checkbox"></div>
+  <div class="row"><label for="trailFade">Trail length</label><input id="trailFade" type="range" min="0.5" max="0.99" step="0.01" value="0.9"><output></output></div>
+  <div id="stats"></div>
+  <div id="gpu"></div>
+  <div id="help">Drag: pan · Wheel: zoom · Space: pause<br>R: reset · T: trails · F: fit · H: hide panel</div>
+</div>
+
+<div id="error"></div>
+<script type="module" src="src/treepm/main.js"></script>
+</body>
+</html>

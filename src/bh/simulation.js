@@ -95,12 +95,12 @@ export class BarnesHutSimulation {
       rank: buf('rank', 4 * n),
       hist: buf('hist', 4 * 16 * this.sortBlocks),
       ranges: buf('ranges', 8 * internal),
-      escape: buf('escape', 4 * (2 * n - 1)),
       children: buf('children', 8 * internal),
       parent: buf('parent', 4 * (2 * n - 1)),
       flags: buf('flags', 4 * internal, S | DST),
       nodeData: buf('nodeData', 4 * NODE_ATOMIC_STRIDE * internal),
-      nodes: buf('nodes', 32 * internal),
+      // 2 vec4u per internal node, then leaf escapes (4 per vec4u)
+      nodes: buf('nodes', 32 * internal + 16 * Math.ceil(n / 4)),
     });
     device.queue.writeBuffer(b.posA, 0, positions);
     device.queue.writeBuffer(b.velA, 0, velocities);
@@ -137,28 +137,24 @@ export class BarnesHutSimulation {
       // RADIX_PASSES is even, so the sorted result ends up back in keysA/valsA.
       gather: bg(this.p.gather, { 0: P, 1: b.valsA, 2: b.posA, 3: b.velA, 4: b.posB, 5: b.velB }),
       build: bg(this.p.build, { 0: P, 1: b.keysA, 2: b.children, 3: b.parent, 4: b.ranges }),
-      escape: bg(this.p.escape, { 0: P, 1: b.children, 2: b.parent, 3: b.escape, 4: b.nodes }),
+      escape: bg(this.p.escape, { 0: P, 1: b.children, 2: b.parent, 4: b.nodes }),
       aggregate: bg(this.p.aggregate, {
         0: P, 1: b.posB, 2: b.children, 3: b.parent, 4: b.flags, 5: b.nodeData, 6: b.nodes,
       }),
       force: bg(this.p.force, {
-        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 7: b.escape,
+        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer,
       }),
       forceRopes: bg(this.p.forceRopes, {
-        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 7: b.escape, 8: b.ranges,
+        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 7: b.ranges,
       }),
       forceGroup: bg(this.p.forceGroup, {
-        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 7: b.escape,
+        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer,
       }),
     };
   }
 
-  // Encodes `substeps` Barnes–Hut steps. Each step is two compute passes
-  // (tree, force) so the first step's phases can be timed separately.
-  // timer pairs: 0 = tree build, 1 = force (first step only).
-  step(encoder, { dt, G, softening, theta, substeps, traversal = 'ropes', leafSize = 8 }, timer) {
-    const n = this.count;
-    this.paramsU32[0] = n;
+  writeParams({ dt, G, softening, theta, leafSize = 8 }) {
+    this.paramsU32[0] = this.count;
     this.paramsU32[1] = this.numBlocks;
     this.paramsF32[2] = dt;
     this.paramsF32[3] = G;
@@ -167,31 +163,48 @@ export class BarnesHutSimulation {
     this.paramsU32[6] = leafSize;
     this.paramsU32[7] = this.sortBlocks;
     this.device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
+  }
 
+  // Records the tree build into `pass`: sorts posA/velA into posB/velB (Morton
+  // order) and builds the tree over posB (nodes incl. escapes, ranges). The caller
+  // must clear boundsBuffer and buffers.flags before the pass.
+  encodeTree(pass) {
+    const n = this.count;
     const blocks = this.numBlocks;
-    const b = this.buffers;
+    const run = (name, group, count) => {
+      pass.setPipeline(this.p[name]);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(count);
+    };
+    run('bounds', this.bg.bounds, blocks);
+    run('morton', this.bg.morton, blocks);
+    for (let k = 0; k < RADIX_PASSES; k++) {
+      run('sortLocal', this.bg.sortLocal[k], this.sortBlocks);
+      run('sortScan', this.bg.sortScan, 1);
+      run('sortScatter', this.bg.sortScatter[k], this.sortBlocks);
+    }
+    run('gather', this.bg.gather, blocks);
+    run('build', this.bg.build, Math.max(1, Math.ceil((n - 1) / WG)));
+    run('aggregate', this.bg.aggregate, blocks);
+    run('escape', this.bg.escape, Math.ceil((2 * n - 1) / WG));
+  }
+
+  clearTreeScratch(encoder) {
+    encoder.clearBuffer(this.boundsBuffer);
+    encoder.clearBuffer(this.buffers.flags);
+  }
+
+  // Encodes `substeps` Barnes–Hut steps. Each step is two compute passes
+  // (tree, force) so the first step's phases can be timed separately.
+  // timer pairs: 0 = tree build, 1 = force (first step only).
+  step(encoder, { dt, G, softening, theta, substeps, traversal = 'ropes', leafSize = 8 }, timer) {
+    const n = this.count;
+    this.writeParams({ dt, G, softening, theta, leafSize });
     encoder.clearBuffer(this.counterBuffer);
     for (let s = 0; s < substeps; s++) {
-      encoder.clearBuffer(this.boundsBuffer);
-      encoder.clearBuffer(b.flags);
-
+      this.clearTreeScratch(encoder);
       const tree = encoder.beginComputePass({ label: 'bh tree', timestampWrites: s === 0 ? timer?.writes(0, 1) : undefined });
-      const run = (name, group, count) => {
-        tree.setPipeline(this.p[name]);
-        tree.setBindGroup(0, group);
-        tree.dispatchWorkgroups(count);
-      };
-      run('bounds', this.bg.bounds, blocks);
-      run('morton', this.bg.morton, blocks);
-      for (let k = 0; k < RADIX_PASSES; k++) {
-        run('sortLocal', this.bg.sortLocal[k], this.sortBlocks);
-        run('sortScan', this.bg.sortScan, 1);
-        run('sortScatter', this.bg.sortScatter[k], this.sortBlocks);
-      }
-      run('gather', this.bg.gather, blocks);
-      run('build', this.bg.build, Math.max(1, Math.ceil((n - 1) / WG)));
-      run('aggregate', this.bg.aggregate, blocks);
-      run('escape', this.bg.escape, Math.ceil((2 * n - 1) / WG));
+      this.encodeTree(tree);
       tree.end();
 
       const force = encoder.beginComputePass({ label: 'bh force', timestampWrites: s === 0 ? timer?.writes(2, 3) : undefined });

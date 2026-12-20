@@ -1,0 +1,299 @@
+// TreePM page. Same rendering, camera, presets and UI conventions as the other
+// pages; the simulation is src/treepm/simulation.js.
+import { TreePMSimulation } from './simulation.js';
+import { Renderer } from '../renderer.js';
+import { Camera2D } from '../camera2d.js';
+import { GpuTimer } from '../timer.js';
+import { PRESETS, generatePreset } from '../presets.js';
+
+const $ = (id) => document.getElementById(id);
+
+// Timer pairs (first step of a frame): 0 tree, 1 PM deposit, 2 PM FFT, 3 short range + integrate; 4 render.
+const TIMER_TREE = 0, TIMER_DEPOSIT = 1, TIMER_FFT = 2, TIMER_FORCE = 3, TIMER_RENDER = 4;
+// The long-range grid covers a square this many times the preset's view height.
+const BOX_SCALE = 1.6;
+
+function fail(msg) {
+  const el = $('error');
+  el.textContent = msg;
+  el.style.display = 'flex';
+  $('panel').classList.add('hidden');
+}
+
+async function init() {
+  if (!navigator.gpu) {
+    fail('WebGPU is not available in this browser. Try a recent Chrome/Edge, or Firefox/Safari with WebGPU enabled.');
+    return;
+  }
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) {
+    fail('No WebGPU adapter found.');
+    return;
+  }
+  const device = await adapter.requestDevice({
+    requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
+    requiredLimits: {
+      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+      maxBufferSize: adapter.limits.maxBufferSize,
+    },
+  });
+  device.lost.then((info) => fail(`WebGPU device lost: ${info.message}`));
+  device.addEventListener('uncapturederror', (e) => console.error(e.error.message));
+
+  const canvas = $('canvas');
+  const context = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: 'opaque' });
+
+  const sim = new TreePMSimulation(device);
+  const renderer = new Renderer(device, context, format);
+  const camera = new Camera2D();
+  const timer = new GpuTimer(device, 5);
+
+  const info = adapter.info ?? {};
+  const gpuName = [info.vendor, info.architecture, info.description].filter(Boolean).join(' · ') || 'unknown GPU';
+  const software = adapter.isFallbackAdapter || info.isFallbackAdapter || /swiftshader|llvmpipe|software/i.test(gpuName);
+  $('gpu').textContent = (software ? '⚠ Software rendering: ' : 'GPU: ') + gpuName;
+  $('gpu').classList.toggle('warn', software);
+
+  // ---------- UI state ----------
+  const ui = {
+    preset: 'galaxy',
+    count: 65536,
+    grid: 256,
+    dt: 0.001,
+    substeps: 4,
+    budget: 10,
+    autoSteps: true,
+    theta: 0.8,
+    softening: 0.02,
+    G: 1,
+    brightness: 1,
+    size: 1.5,
+    trails: false,
+    trailFade: 0.9,
+    paused: false,
+  };
+  let massRef = 1;
+  let speedScale = 1;
+
+  const presetSel = $('preset');
+  for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
+  $('count').value = String(ui.count);
+
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toFixed(3), budget: (v) => `${v} ms`, theta: (v) => v.toFixed(2) };
+  function bindSlider(id) {
+    const input = $(id);
+    const out = input.nextElementSibling;
+    const show = () => (out.textContent = (fmt[id] ?? ((v) => String(v)))(ui[id]));
+    input.value = ui[id];
+    show();
+    input.addEventListener('input', () => {
+      ui[id] = parseFloat(input.value);
+      show();
+    });
+    return () => {
+      input.value = ui[id];
+      show();
+    };
+  }
+  const refresh = ['dt', 'substeps', 'budget', 'theta', 'softening', 'G', 'brightness', 'size', 'trailFade'].map(bindSlider);
+  const refreshAll = () => refresh.forEach((f) => f());
+
+  function reset({ fromPreset = true } = {}) {
+    const p = PRESETS[ui.preset];
+    if (fromPreset) {
+      ui.dt = p.dt;
+      ui.softening = p.softening;
+      camera.set(p.view);
+      refreshAll();
+    }
+    const data = generatePreset(ui.preset, ui.count, (Math.random() * 2 ** 31) | 0, { heavyOnly: false });
+    const v = p.view;
+    sim.load(data.pos, data.vel, { grid: ui.grid, box: { cx: v.cx, cy: v.cy, size: 2 * v.halfHeight * BOX_SCALE } });
+    renderer.bindSimulation(sim);
+    massRef = data.massRef;
+    speedScale = p.speedScale;
+    timer.ms.fill(0); // step cost changed: re-measure
+  }
+
+  function setPaused(v) {
+    ui.paused = v;
+    $('pause').textContent = v ? 'Resume' : 'Pause';
+  }
+  function setTrails(v) {
+    ui.trails = v;
+    $('trails').checked = v;
+  }
+
+  presetSel.addEventListener('change', () => {
+    ui.preset = presetSel.value;
+    reset();
+  });
+  $('count').addEventListener('change', (e) => {
+    ui.count = parseInt(e.target.value, 10);
+    reset({ fromPreset: false });
+  });
+  $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
+  $('grid').addEventListener('change', (e) => {
+    ui.grid = parseInt(e.target.value, 10);
+    reset({ fromPreset: false });
+  });
+  if (!timer.enabled) {
+    ui.autoSteps = false;
+    $('auto').checked = false;
+    $('auto').disabled = true;
+  }
+  $('reset').addEventListener('click', () => reset({ fromPreset: false }));
+  $('pause').addEventListener('click', () => setPaused(!ui.paused));
+  $('fit').addEventListener('click', () => camera.set(PRESETS[ui.preset].view));
+  $('trails').addEventListener('change', (e) => setTrails(e.target.checked));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+    switch (e.key.toLowerCase()) {
+      case ' ': setPaused(!ui.paused); e.preventDefault(); break;
+      case 'r': reset({ fromPreset: false }); break;
+      case 't': setTrails(!ui.trails); break;
+      case 'f': camera.set(PRESETS[ui.preset].view); break;
+      case 'h': $('panel').classList.toggle('hidden'); break;
+    }
+  });
+
+  // ---------- Pan / zoom ----------
+  let drag = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture(e.pointerId);
+    canvas.classList.add('dragging');
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    camera.pan(e.clientX - drag.x, e.clientY - drag.y, canvas.clientWidth, canvas.clientHeight);
+    drag = { x: e.clientX, y: e.clientY };
+    renderer.clearNextFrame = true;
+  });
+  const endDrag = () => {
+    drag = null;
+    canvas.classList.remove('dragging');
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const r = canvas.getBoundingClientRect();
+      const scale = e.deltaMode === 1 ? 33 : 1;
+      camera.zoomAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, Math.exp(e.deltaY * scale * 0.0015));
+      renderer.clearNextFrame = true;
+    },
+    { passive: false },
+  );
+
+  // ---------- Main loop ----------
+  // Cost of one step = tree + force of the first step in the frame (GPU-timed).
+  let stepMs = 0;
+  reset();
+
+  function stepsThisFrame() {
+    const t = timer.ms;
+    stepMs = t[TIMER_TREE] + t[TIMER_DEPOSIT] + t[TIMER_FFT] + t[TIMER_FORCE];
+    if (!ui.autoSteps || !stepMs) return ui.substeps;
+    return Math.max(1, Math.min(ui.substeps, Math.floor(ui.budget / stepMs)));
+  }
+
+  const statsEl = $('stats');
+  let frames = 0, stepsSinceStats = 0;
+  let lastStats = performance.now(), lastFrame = lastStats;
+  let worstFrame = 0, bestFrame = Infinity, intervals = [];
+  let wantStats = true;
+
+  function frame(now) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    renderer.resize(w, h);
+    camera.update(w / h);
+
+    const encoder = device.createCommandEncoder();
+    const steps = ui.paused ? 0 : stepsThisFrame();
+    let statsRequested = false;
+    if (steps > 0) {
+      sim.step(encoder, { dt: ui.dt, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps }, timer);
+      stepsSinceStats += steps;
+      if (wantStats) statsRequested = sim.requestStats(encoder);
+    }
+    renderer.render(encoder, sim, camera, {
+      radius: 0.0025 * ui.size,
+      minPixels: ui.size * dpr,
+      brightness: 0.35 * ui.brightness * Math.sqrt(16384 / sim.count),
+      speedScale,
+      massRef,
+      trails: ui.trails,
+      trailFade: ui.trailFade,
+      timer,
+      timerPair: TIMER_RENDER,
+    });
+    timer.resolve(encoder, steps);
+    device.queue.submit([encoder.finish()]);
+    timer.collect();
+    if (statsRequested) {
+      sim.collectStats();
+      wantStats = false;
+    }
+
+    frames++;
+    const interval = now - lastFrame;
+    lastFrame = now;
+    intervals.push(interval);
+    worstFrame = Math.max(worstFrame, interval);
+    bestFrame = Math.min(bestFrame, interval);
+    const elapsed = now - lastStats;
+    if (elapsed > 500) {
+      const fps = (frames * 1000) / elapsed;
+      const sps = (stepsSinceStats * 1000) / elapsed;
+      const dropped = intervals.filter((x) => x > bestFrame * 1.5).length;
+      const perBody = sim.interactionsPerBody;
+      const pairs = sps * sim.count * perBody;
+      const t = timer.ms;
+      const step = t[TIMER_TREE] + t[TIMER_DEPOSIT] + t[TIMER_FFT] + t[TIMER_FORCE];
+      const busy = step * (sps / Math.max(fps, 1e-6)) + t[TIMER_RENDER];
+      statsEl.textContent =
+        `FPS          ${fps.toFixed(1)}  (worst ${worstFrame.toFixed(0)} ms)\n` +
+        `Dropped      ${dropped} of ${intervals.length} frames\n` +
+        `Bodies       ${sim.count.toLocaleString()}\n` +
+        `Grid         ${sim.G}², cell ${sim.cellSize.toFixed(4)}\n` +
+        `Split rs     ${sim.rs.toFixed(4)}, cutoff ${sim.rcut.toFixed(3)}\n` +
+        `Steps/s      ${sps.toFixed(0)}\n` +
+        `Short range  ${perBody.toFixed(0)} interactions/body\n` +
+        (timer.enabled
+          ? `GPU tree     ${t[TIMER_TREE].toFixed(2)} ms/step\n` +
+            `GPU deposit  ${t[TIMER_DEPOSIT].toFixed(2)} ms/step\n` +
+            `GPU FFT      ${t[TIMER_FFT].toFixed(2)} ms/step\n` +
+            `GPU short    ${t[TIMER_FORCE].toFixed(2)} ms/step\n` +
+            `GPU render   ${t[TIMER_RENDER].toFixed(2)} ms/frame\n` +
+            `GPU busy     ${Math.min(100, (busy * fps) / 10).toFixed(0)} %\n`
+          : 'GPU timing   unavailable\n') +
+        `Sim time     ${sim.time.toFixed(2)}`;
+      frames = 0;
+      stepsSinceStats = 0;
+      worstFrame = 0;
+      bestFrame = Infinity;
+      intervals = [];
+      lastStats = now;
+      wantStats = true;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+init().catch((e) => {
+  console.error(e);
+  fail(String(e));
+});

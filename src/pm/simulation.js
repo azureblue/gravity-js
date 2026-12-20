@@ -24,7 +24,7 @@ export class ParticleMeshSimulation {
     if (!this.modules.has(G)) {
       const module = this.device.createShaderModule({ label: `pm G=${G}`, code: makePmWGSL(G) });
       const p = {};
-      for (const entry of ['deposit', 'rowsForward', 'transposeFwd', 'convolveT', 'transposeBack', 'rowsInverse', 'greenFill', 'greenRows', 'greenCols', 'gradient', 'integrate']) {
+      for (const entry of ['deposit', 'rowsForward', 'transposeFwd', 'convolveT', 'transposeBack', 'rowsInverse', 'greenFill', 'greenRows', 'greenCols', 'greenDeconvolve', 'gradient', 'integrate']) {
         p[entry] = this.device.createComputePipeline({ label: `pm ${entry}`, layout: 'auto', compute: { module, entryPoint: entry } });
       }
       this.modules.set(G, p);
@@ -35,24 +35,43 @@ export class ParticleMeshSimulation {
   // box: { cx, cy, size } world square covered by the grid.
   // heavy: number of leading bodies handled by direct summation instead of the grid.
   load(positions, velocities, { G = 512, box, heavy = 0 }) {
-    const device = this.device;
     this.destroyBuffers();
-    const n = (this.count = positions.length / 4);
+    const n = positions.length / 4;
+    let light = 0;
+    for (let i = 4 * heavy + 3; i < positions.length; i += 4) light += positions[i];
+    const usage = S | DST | SRC;
+    const pos = this.device.createBuffer({ label: 'pos', size: 16 * n, usage });
+    const vel = this.device.createBuffer({ label: 'vel', size: 16 * n, usage });
+    this.device.queue.writeBuffer(pos, 0, positions);
+    this.device.queue.writeBuffer(vel, 0, velocities);
+    this.ownsBodies = true;
+    this.setup({ G, box, n, pos, vel, heavy, lightMass: light, rs: 0 });
+  }
+
+  // Use the grid as the long-range solver of another simulation (TreePM): deposit
+  // from `pos` (n bodies, any order) and produce the force grid; no integration.
+  attach(pos, n, totalMass, { G, box, rs }) {
+    this.destroyBuffers();
+    this.ownsBodies = false;
+    this.setup({ G, box, n, pos, vel: null, heavy: 0, lightMass: totalMass, rs });
+  }
+
+  setup({ G, box, n, pos, vel, heavy, lightMass, rs }) {
+    const device = this.device;
+    this.count = n;
     this.G = G;
     this.N = 2 * G;
     this.box = box;
+    this.rs = rs;
     this.p = this.pipelinesFor(G);
-
     this.heavy = heavy;
-    let light = 0;
-    for (let i = 4 * heavy + 3; i < positions.length; i += 4) light += positions[i];
-    this.lightMass = Math.max(light, 1e-30);
+    this.lightMass = Math.max(lightMass, 1e-30);
 
     const buf = (label, size, usage = S) => device.createBuffer({ label, size, usage });
     const N = this.N;
     const b = (this.buffers = {
-      pos: buf('pos', 16 * n, S | DST | SRC),
-      vel: buf('vel', 16 * n, S | DST | SRC),
+      pos,
+      vel,
       mass: buf('mass', 4 * G * G, S | DST),
       work: buf('work', 8 * N * N),
       workT: buf('workT', 8 * N * G),
@@ -61,10 +80,8 @@ export class ParticleMeshSimulation {
       force: buf('force', 8 * G * G),
       heavy: buf('heavy', Math.max(16, 16 * heavy), S | DST),
     });
-    device.queue.writeBuffer(b.pos, 0, positions);
-    device.queue.writeBuffer(b.vel, 0, velocities);
-    this.posBuffers = [b.pos];
-    this.velBuffer = b.vel;
+    this.posBuffers = [pos];
+    this.velBuffer = vel;
     this.current = 0;
     this.time = 0;
 
@@ -84,10 +101,11 @@ export class ParticleMeshSimulation {
       greenFill: bg('greenFill', { 0: P, 7: b.green }),
       greenRows: bg('greenRows', { 7: b.green }),
       greenCols: bg('greenCols', { 7: b.green }),
+      greenDeconvolve: bg('greenDeconvolve', { 7: b.green }),
       gradient: bg('gradient', { 0: P, 10: b.phi, 11: b.force }),
-      integrate: bg('integrate', { 0: P, 2: b.vel, 3: b.pos, 12: b.force, 13: b.heavy }),
     };
-    this.greenEps = -1; // force a Green's function rebuild
+    if (vel) this.bg.integrate = bg('integrate', { 0: P, 2: b.vel, 3: b.pos, 12: b.force, 13: b.heavy });
+    this.greenKey = null; // force a Green's function rebuild
   }
 
   writeParams({ dt, G: gconst, softening }) {
@@ -110,6 +128,7 @@ export class ParticleMeshSimulation {
     f[11] = this.lightMass;
     f[12] = cx;
     f[13] = cy;
+    f[14] = this.rs;
     this.device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
     return eps;
   }
@@ -118,51 +137,68 @@ export class ParticleMeshSimulation {
     return this.box.size / this.G;
   }
 
+  dispatch(pass, name, x, y = 1) {
+    pass.setPipeline(this.p[name]);
+    pass.setBindGroup(0, this.bg[name]);
+    pass.dispatchWorkgroups(x, y);
+  }
+
+  // Rebuilds FFT(Green) if grid, softening or split scale changed. Call after writeParams.
+  encodeGreen(encoder, eps) {
+    const key = `${eps}/${this.rs}`;
+    if (key === this.greenKey) return;
+    const N = this.N;
+    const pass = encoder.beginComputePass({ label: 'pm green' });
+    this.dispatch(pass, 'greenFill', Math.ceil((N * N) / WG));
+    this.dispatch(pass, 'greenRows', N);
+    this.dispatch(pass, 'greenCols', N);
+    if (this.rs > 0 && this.deconvolve !== false) this.dispatch(pass, 'greenDeconvolve', Math.ceil((N * N) / WG));
+    pass.end();
+    this.greenKey = key;
+  }
+
+  // Deposit + FFT solve + gradient: leaves the acceleration grid in buffers.force.
+  // tw(k) gives timestampWrites for phase k (0 deposit, 1 FFT) or undefined;
+  // the gradient is recorded into the FFT pass.
+  encodeSolve(encoder, tw = () => undefined) {
+    const N = this.N, Gn = this.G;
+    encoder.clearBuffer(this.buffers.mass);
+    let pass = encoder.beginComputePass({ label: 'pm deposit', timestampWrites: tw(0) });
+    this.dispatch(pass, 'deposit', Math.ceil(this.count / WG));
+    pass.end();
+    pass = encoder.beginComputePass({ label: 'pm fft', timestampWrites: tw(1) });
+    this.dispatch(pass, 'rowsForward', Gn);
+    this.dispatch(pass, 'transposeFwd', N / 16, Gn / 16);
+    this.dispatch(pass, 'convolveT', N);
+    this.dispatch(pass, 'transposeBack', Gn / 16, N / 16);
+    this.dispatch(pass, 'rowsInverse', Gn);
+    this.dispatch(pass, 'gradient', Math.ceil((Gn * Gn) / WG));
+    pass.end();
+  }
+
   // timer pairs (first step of a frame): 0 = deposit, 1 = FFT solve, 2 = forces + integrate.
   step(encoder, { dt, G, softening, substeps }, timer) {
     const eps = this.writeParams({ dt, G, softening });
-    const N = this.N, Gn = this.G;
-    const dispatch = (pass, name, x, y = 1) => {
-      pass.setPipeline(this.p[name]);
-      pass.setBindGroup(0, this.bg[name]);
-      pass.dispatchWorkgroups(x, y);
-    };
-
-    if (eps !== this.greenEps) {
-      // FFT of the softened 1/r kernel; depends only on grid, box and softening.
-      const pass = encoder.beginComputePass({ label: 'pm green' });
-      dispatch(pass, 'greenFill', Math.ceil((N * N) / WG));
-      dispatch(pass, 'greenRows', N);
-      dispatch(pass, 'greenCols', N);
-      pass.end();
-      this.greenEps = eps;
-    }
-
-    const blocks = Math.ceil(this.count / WG);
+    this.encodeGreen(encoder, eps);
     for (let s = 0; s < substeps; s++) {
       const tw = (k) => (s === 0 ? timer?.writes(2 * k, 2 * k + 1) : undefined);
-      encoder.clearBuffer(this.buffers.mass);
-      let pass = encoder.beginComputePass({ label: 'pm deposit', timestampWrites: tw(0) });
-      dispatch(pass, 'deposit', blocks);
-      pass.end();
-      pass = encoder.beginComputePass({ label: 'pm fft', timestampWrites: tw(1) });
-      dispatch(pass, 'rowsForward', Gn);
-      dispatch(pass, 'transposeFwd', N / 16, Gn / 16);
-      dispatch(pass, 'convolveT', N);
-      dispatch(pass, 'transposeBack', Gn / 16, N / 16);
-      dispatch(pass, 'rowsInverse', Gn);
-      pass.end();
+      this.encodeSolve(encoder, tw);
       // Snapshot heavy positions: they are updated in place during integrate.
       if (this.heavy > 0) encoder.copyBufferToBuffer(this.buffers.pos, 0, this.buffers.heavy, 0, 16 * this.heavy);
-      pass = encoder.beginComputePass({ label: 'pm forces', timestampWrites: tw(2) });
-      dispatch(pass, 'gradient', Math.ceil((Gn * Gn) / WG));
-      dispatch(pass, 'integrate', blocks);
+      const pass = encoder.beginComputePass({ label: 'pm forces', timestampWrites: tw(2) });
+      this.dispatch(pass, 'integrate', Math.ceil(this.count / WG));
       pass.end();
     }
     this.time += dt * substeps;
   }
 
   destroyBuffers() {
-    if (this.buffers) Object.values(this.buffers).forEach((x) => x.destroy());
+    if (!this.buffers) return;
+    for (const [k, b] of Object.entries(this.buffers)) {
+      if (!b) continue;
+      if ((k === 'pos' || k === 'vel') && !this.ownsBodies) continue; // borrowed
+      b.destroy();
+    }
+    this.buffers = null;
   }
 }

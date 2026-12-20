@@ -1,0 +1,149 @@
+import { BarnesHutSimulation } from '../bh/simulation.js';
+import { ParticleMeshSimulation } from '../pm/simulation.js';
+import { FORCE_WG } from '../bh/shaders.js';
+import { treePmForceWGSL, TABLE } from './shaders.js';
+
+const SPLIT_HEADER = 48; // bytes before the table in the Split uniform
+
+// erf via Abramowitz & Stegun 7.1.26 (|error| < 1.5e-7).
+function erf(x) {
+  const t = 1 / (1 + 0.3275911 * Math.abs(x));
+  const y = 1 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * Math.exp(-x * x);
+  return x >= 0 ? y : -y;
+}
+
+// GADGET-2 cubic-spline softened force factor (a = m d f): Newtonian (1/r^3)
+// beyond the support hs = 2.8 eps, where eps is the Plummer-equivalent softening.
+export function splineFactor(r, hs) {
+  if (r >= hs) return 1 / (r * r * r);
+  const u = r / hs, h3 = hs * hs * hs;
+  if (u < 0.5) return (10.666666667 + u * u * (32 * u - 38.4)) / h3;
+  return (21.333333333 - 48 * u + 38.4 * u * u - 10.666666667 * u * u * u - 0.066666667 / (u * u * u)) / h3;
+}
+
+// Long-range (grid) force factor: (erf(u) - 2u/sqrt(pi) e^{-u^2}) / r^3, u = r / 2rs.
+export function longFactor(r, rs) {
+  const u = r / (2 * rs);
+  if (u < 0.05) return (1.1283792 / (8 * rs * rs * rs)) * (2 / 3 - 0.4 * u * u); // series near 0
+  return (erf(u) - 1.1283792 * u * Math.exp(-u * u)) / (r * r * r);
+}
+
+// TreePM: the Barnes–Hut tree (sorted bodies posB/velB, nodes, ropes) supplies
+// the short-range force, the particle-mesh grid the long-range force.
+// State lives in the tree's posA/velA, exactly like the Barnes–Hut page.
+export class TreePMSimulation {
+  constructor(device) {
+    this.device = device;
+    this.bh = new BarnesHutSimulation(device);
+    this.pm = new ParticleMeshSimulation(device);
+    this.pipeline = device.createComputePipeline({
+      label: 'treepm force',
+      layout: 'auto',
+      compute: { module: device.createShaderModule({ label: 'treepm force', code: treePmForceWGSL }), entryPoint: 'main' },
+    });
+    this.splitBuffer = device.createBuffer({ size: SPLIT_HEADER + 4 * TABLE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.splitData = new ArrayBuffer(SPLIT_HEADER + 4 * TABLE);
+    this.current = 0;
+    this.time = 0;
+  }
+
+  get count() { return this.bh.count; }
+  get posBuffers() { return this.bh.posBuffers; }
+  get velBuffer() { return this.bh.velBuffer; }
+  get interactionsPerBody() { return this.bh.interactionsPerBody; }
+  get G() { return this.pm.G; }
+  get cellSize() { return this.pm.cellSize; }
+
+  // grid: PM cells per side; box: { cx, cy, size }; rsCells: minimum split scale in cells.
+  load(positions, velocities, { grid = 256, box, rsCells = 1.25, rcutFactor = 5 }) {
+    const bh = this.bh;
+    bh.load(positions, velocities);
+    let total = 0;
+    for (let i = 3; i < positions.length; i += 4) total += positions[i];
+    this.totalMass = total;
+    this.h = box.size / grid;
+    this.rsCells = rsCells;
+    this.rcutFactor = rcutFactor;
+    this.box = box;
+    this.grid = grid;
+    // The grid deposits the sorted bodies the tree was built over.
+    this.pm.attach(bh.buffers.posB, bh.count, total, { G: grid, box, rs: rsCells * this.h });
+    this.rs = -1; // set by updateSplit()
+
+    const b = bh.buffers;
+    const res = {
+      0: bh.paramsBuffer, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA,
+      6: bh.counterBuffer, 7: b.ranges, 8: this.splitBuffer, 9: this.pm.buffers.force,
+    };
+    this.bindGroup = this.device.createBindGroup({
+      layout: this.pipeline.getBindGroupLayout(0),
+      entries: Object.entries(res).map(([k, r]) => ({ binding: Number(k), resource: { buffer: r } })),
+    });
+
+    this.time = 0;
+  }
+
+  // Split scale: rsCells cells, but large enough that the spline softening's
+  // support (2.8 eps) fits inside the cutoff (see shaders.js).
+  updateSplit(softening) {
+    const hs = 2.8 * softening;
+    const rs = Math.max(this.rsCells * this.h, hs / this.rcutFactor);
+    if (rs === this.rs && hs === this.hs) return;
+    this.rs = rs;
+    this.hs = hs;
+    this.rcut = this.rcutFactor * rs;
+    this.pm.rs = rs; // the Green's function is rebuilt when rs changes
+    const box = this.box;
+    const f = new Float32Array(this.splitData), u = new Uint32Array(this.splitData);
+    f[0] = box.cx - box.size / 2;
+    f[1] = box.cy - box.size / 2;
+    f[2] = 1 / this.h;
+    u[3] = this.grid;
+    f[4] = 1 / (2 * rs);
+    f[5] = this.rcut * this.rcut;
+    f[6] = this.rcut;
+    f[7] = this.totalMass;
+    f[8] = box.cx;
+    f[9] = box.cy;
+    f[10] = (TABLE - 1) / (this.rcut * this.rcut);
+    f[11] = hs;
+    // Long-range factor L(r), sampled uniformly in r^2 (smooth over ~rs).
+    const table = new Float32Array(this.splitData, SPLIT_HEADER, TABLE);
+    for (let i = 0; i < TABLE; i++) table[i] = longFactor(Math.sqrt(i / f[10]), rs);
+    this.device.queue.writeBuffer(this.splitBuffer, 0, this.splitData);
+  }
+
+  // timer pairs (first step of a frame): 0 tree, 1 PM deposit, 2 PM FFT + gradient, 3 short range + integrate.
+  // leafSize: leaf-bucket size of the short-range walk (the page autotunes it).
+  step(encoder, { dt, G, softening, theta, substeps, leafSize = 4 }, timer) {
+    const bh = this.bh, pm = this.pm;
+    this.updateSplit(softening);
+    bh.writeParams({ dt, G, softening, theta, leafSize });
+    const eps = pm.writeParams({ dt, G, softening });
+    pm.encodeGreen(encoder, eps);
+    encoder.clearBuffer(bh.counterBuffer);
+    for (let s = 0; s < substeps; s++) {
+      const tw = (k) => (s === 0 ? timer?.writes(2 * k, 2 * k + 1) : undefined);
+      bh.clearTreeScratch(encoder);
+      let pass = encoder.beginComputePass({ label: 'treepm tree', timestampWrites: tw(0) });
+      bh.encodeTree(pass);
+      pass.end();
+      pm.encodeSolve(encoder, (k) => tw(k + 1));
+      pass = encoder.beginComputePass({ label: 'treepm short', timestampWrites: tw(3) });
+      pass.setPipeline(this.pipeline);
+      pass.setBindGroup(0, this.bindGroup);
+      pass.dispatchWorkgroups(Math.ceil(bh.count / FORCE_WG));
+      pass.end();
+    }
+    this.time += dt * substeps;
+    bh.lastSubsteps = substeps;
+  }
+
+  requestStats(encoder) { return this.bh.requestStats(encoder); }
+  collectStats() { this.bh.collectStats(); }
+
+  destroyBuffers() {
+    this.pm.destroyBuffers();
+    this.bh.destroyBuffers();
+  }
+}
