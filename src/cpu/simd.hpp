@@ -6,7 +6,12 @@ typedef unsigned int uint;
 typedef float f32x4 __attribute__((vector_size(16)));
 
 static inline f32x4 splat(float v) { return (f32x4){v, v, v, v}; }
+typedef float f32x4u __attribute__((vector_size(16), aligned(4))); // unaligned access
+typedef uint u32x4 __attribute__((vector_size(16)));
+
 static inline f32x4 load(const float* p) { return *(const f32x4*)p; } // p is 16-byte aligned
+static inline f32x4 loadu(const float* p) { return *(const f32x4u*)p; }
+static inline void storeu(float* p, f32x4 v) { *(f32x4u*)p = v; }
 static inline float hsum(f32x4 v) { return (v[0] + v[1]) + (v[2] + v[3]); }
 
 // Adds the softened pull of `padded` sources (x/y/z/m arrays, 16-byte aligned,
@@ -23,10 +28,11 @@ static inline void pull2(const float* xs, const float* ys, const float* zs, cons
         const f32x4 xj = load(xs + j), yj = load(ys + j), zj = load(zs + j), mj = load(ms + j);
         const f32x4 dx0 = xj - x0, dy0 = yj - y0, dz0 = zj - z0;
         const f32x4 dx1 = xj - x1, dy1 = yj - y1, dz1 = zj - z1;
-        const f32x4 inv0 = 1.0f / __builtin_wasm_sqrt_f32x4(dx0 * dx0 + dy0 * dy0 + dz0 * dz0 + soft);
-        const f32x4 inv1 = 1.0f / __builtin_wasm_sqrt_f32x4(dx1 * dx1 + dy1 * dy1 + dz1 * dz1 + soft);
-        const f32x4 s0 = mj * inv0 * inv0 * inv0;
-        const f32x4 s1 = mj * inv1 * inv1 * inv1;
+        // m / r^3 as one divide: sqrt + mul + div instead of div + sqrt + 4 muls.
+        const f32x4 r0 = dx0 * dx0 + dy0 * dy0 + dz0 * dz0 + soft;
+        const f32x4 r1 = dx1 * dx1 + dy1 * dy1 + dz1 * dz1 + soft;
+        const f32x4 s0 = mj / (r0 * __builtin_wasm_sqrt_f32x4(r0));
+        const f32x4 s1 = mj / (r1 * __builtin_wasm_sqrt_f32x4(r1));
         ax0 += dx0 * s0; ay0 += dy0 * s0; az0 += dz0 * s0;
         ax1 += dx1 * s1; ay1 += dy1 * s1; az1 += dz1 * s1;
     }

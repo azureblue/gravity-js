@@ -102,8 +102,9 @@ Each Web Worker owns a slice of the bodies (velocities stay in its WebAssembly m
 against all n per step; positions are copied to the workers each step (no SharedArrayBuffer, which needs
 cross-origin isolation headers). Stepping and drawing are decoupled, so drawing stays at 60 FPS.
 
-i7-7700 (4 cores / 8 threads), 8K bodies: 0.91 G interactions/s on 1 thread, 2.86 on 4, 3.51 on 8,
-vs ~8 G/s for the GPU all-pairs kernel on its HD 630.
+i7-7700 (4 cores / 8 threads), 8K bodies: 1.09 G interactions/s on 1 thread, 3.9 on 8 threads,
+vs ~8 G/s for the GPU all-pairs kernel on its HD 630. The kernel computes m / r³ as one divide
+(`m / (r² · √r²)`: sqrt + mul + div instead of div + sqrt + 4 muls), +24% over the first version.
 
 ## CPU Barnes–Hut (`cpu-bh.html`)
 
@@ -121,10 +122,15 @@ from the GPU version:
 Against exact forces (5K clustered bodies): rms error 0.29% at θ = 0.6, 0.49% at θ = 0.8, 0.66% at θ = 1.0,
 about half of the GPU per-body walk at the same θ (the group test is conservative).
 
-i7-7700, 65K bodies, θ = 0.8 (tree / forces / wall clock per step): 1 thread 3.0 / 30.6 / 36.7 ms,
-4 threads 4.4 / 12.2 / 20.1 ms, 8 threads 6.6 / 7.8 / 19.5 ms. The ~5 ms not in tree or forces is copying
-positions to the workers, messaging and integration (shared memory would remove most of it). For
-comparison, the GPU page on the HD 630 takes ~12–16 ms (θ = 0.8, ~0.9% error).
+SIMD is used where the work is regular: bounds (a body is one vector), Morton keys (4 bodies at a time,
+bit interleaving with vector shifts), 4×4 transposes into the sorted x/y/z/m arrays, copying opened leaves
+into the interaction list, and the evaluation kernel. The tree walk itself is scalar: a compact 32-byte
+walk record helped a little, a branch-free version did not.
+
+Single thread, 65K bodies, θ = 0.8: tree ~2.5 ms; forces ~25–28 ms, of which ~7–10 ms is the walk.
+With 8 threads (i7-7700): ~18 ms per step wall clock (tree 5.5, forces 8.3; the rest is copying positions
+to the workers, messaging and integration, which shared memory would remove). For comparison, the GPU
+page on the HD 630 takes ~12–16 ms (θ = 0.8, ~0.9% error vs ~0.5% here).
 
 ## Portability and autotuning
 

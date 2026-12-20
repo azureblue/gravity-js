@@ -30,6 +30,16 @@ struct Node {
     uint pad[2];
 };
 
+// Everything the walk touches for one node, in 32 bytes (half a cache line),
+// refreshed at the start of forces() because `crit` depends on theta.
+struct Hot {
+    float cx, cy, cz, m;
+    float crit;                   // size / theta + off: the node is one mass beyond this distance
+    uint next;                    // skip pointer | LEAF
+    uint first, count;
+};
+static const uint LEAF = 0x80000000u;
+
 static const uint LIST_CAP = 4096;  // interaction list entries (64 KiB: stays in cache)
 static const uint MAX_GROUP = 64;
 
@@ -38,6 +48,7 @@ static uint n_, padded_, nodeCount_, leafSize_;
 static uint *keys_, *keys2_, *idx_, *idx2_;
 static float *sx_, *sy_, *sz_, *sm_; // sorted bodies, x/y/z/m arrays
 static Node* nodes_;
+static Hot* hot_;
 static float *lx_, *ly_, *lz_, *lm_; // interaction list
 
 static inline uint align4(uint v) { return (v + 3u) & ~3u; }
@@ -55,12 +66,21 @@ extern "C" uint workspace_bytes(uint n) {
     const unsigned long pad = align4(n);
     const unsigned long bytes = 4 * 4ul * n            // keys, keys2, idx, idx2
                               + 4 * 4ul * pad          // sx, sy, sz, sm
-                              + sizeof(Node) * (2ul * n + 1)
+                              + (sizeof(Node) + sizeof(Hot)) * (2ul * n + 1)
                               + 4 * 4ul * LIST_CAP + 16 * 16;
     return (uint)bytes;
 }
 
 static inline uint spread16(uint x) {
+    x &= 0xffffu;
+    x = (x | (x << 8)) & 0x00ff00ffu;
+    x = (x | (x << 4)) & 0x0f0f0f0fu;
+    x = (x | (x << 2)) & 0x33333333u;
+    x = (x | (x << 1)) & 0x55555555u;
+    return x;
+}
+
+static inline u32x4 spread16x4(u32x4 x) {
     x &= 0xffffu;
     x = (x | (x << 8)) & 0x00ff00ffu;
     x = (x | (x << 4)) & 0x0f0f0f0fu;
@@ -172,20 +192,42 @@ extern "C" uint build(const float* pos, uint n, char* work, uint leafSize) {
     sz_ = (float*)carve(p, 4ul * padded_);
     sm_ = (float*)carve(p, 4ul * padded_);
     nodes_ = (Node*)carve(p, sizeof(Node) * (2ul * n + 1));
+    hot_ = (Hot*)carve(p, sizeof(Hot) * (2ul * n + 1));
     lx_ = (float*)carve(p, 4ul * LIST_CAP);
     ly_ = (float*)carve(p, 4ul * LIST_CAP);
     lz_ = (float*)carve(p, 4ul * LIST_CAP);
     lm_ = (float*)carve(p, 4ul * LIST_CAP);
 
-    // Bounds (square domain) and Morton keys.
-    float minx = pos[0], maxx = minx, miny = pos[1], maxy = miny;
+    // Bounds (square domain): a body (x, y, z, m) is one vector, so min/max of
+    // all components at once. pos is 16-byte aligned.
+    f32x4 lo = load(pos), hi = lo;
     for (uint i = 1; i < n; i++) {
-        minx = fmin_(minx, pos[4 * i]); maxx = fmax_(maxx, pos[4 * i]);
-        miny = fmin_(miny, pos[4 * i + 1]); maxy = fmax_(maxy, pos[4 * i + 1]);
+        const f32x4 v = load(pos + 4 * i);
+        lo = __builtin_wasm_pmin_f32x4(lo, v);
+        hi = __builtin_wasm_pmax_f32x4(hi, v);
     }
-    const float size = fmax_(fmax_(maxx - minx, maxy - miny), 1e-20f) * 1.0001f;
+    const float minx = lo[0], miny = lo[1];
+    const float size = fmax_(fmax_(hi[0] - minx, hi[1] - miny), 1e-20f) * 1.0001f;
     const float scale = 65536.0f / size;
-    for (uint i = 0; i < n; i++) {
+
+    // Morton keys, 4 bodies at a time: transpose 4 bodies to x/y vectors,
+    // quantize, interleave the bits with vector shifts and masks.
+    const f32x4 vmin = {minx, minx, minx, minx}, vminy = {miny, miny, miny, miny};
+    const f32x4 vscale = splat(scale), zero = splat(0.0f), top = splat(65535.0f);
+    uint i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const f32x4 b0 = load(pos + 4 * i), b1 = load(pos + 4 * i + 4), b2 = load(pos + 4 * i + 8), b3 = load(pos + 4 * i + 12);
+        const f32x4 xy01 = __builtin_shufflevector(b0, b1, 0, 4, 1, 5); // x0 x1 y0 y1
+        const f32x4 xy23 = __builtin_shufflevector(b2, b3, 0, 4, 1, 5); // x2 x3 y2 y3
+        const f32x4 xs = __builtin_shufflevector(xy01, xy23, 0, 1, 4, 5);
+        const f32x4 ys = __builtin_shufflevector(xy01, xy23, 2, 3, 6, 7);
+        const f32x4 qx = __builtin_wasm_pmin_f32x4(__builtin_wasm_pmax_f32x4((xs - vmin) * vscale, zero), top);
+        const f32x4 qy = __builtin_wasm_pmin_f32x4(__builtin_wasm_pmax_f32x4((ys - vminy) * vscale, zero), top);
+        const u32x4 key = spread16x4(__builtin_convertvector(qx, u32x4)) | (spread16x4(__builtin_convertvector(qy, u32x4)) << 1);
+        *(u32x4*)(keys_ + i) = key; // keys_ is 16-byte aligned, i % 4 == 0
+        *(u32x4*)(idx_ + i) = (u32x4){i, i + 1, i + 2, i + 3};
+    }
+    for (; i < n; i++) {
         const float qx = fmin_(fmax_((pos[4 * i] - minx) * scale, 0.0f), 65535.0f);
         const float qy = fmin_(fmax_((pos[4 * i + 1] - miny) * scale, 0.0f), 65535.0f);
         keys_[i] = spread16((uint)qx) | (spread16((uint)qy) << 1);
@@ -193,14 +235,25 @@ extern "C" uint build(const float* pos, uint n, char* work, uint leafSize) {
     }
     radixSort(n);
 
-    // Sorted bodies as x/y/z/m arrays; padding has m = 0 (adds nothing).
-    for (uint i = 0; i < padded_; i++) {
-        const bool real = i < n;
-        const uint j = real ? idx_[i] : 0;
-        sx_[i] = real ? pos[4 * j] : 0.0f;
-        sy_[i] = real ? pos[4 * j + 1] : 0.0f;
-        sz_[i] = real ? pos[4 * j + 2] : 0.0f;
-        sm_[i] = real ? pos[4 * j + 3] : 0.0f;
+    // Sorted bodies as x/y/z/m arrays (4x4 transposes); padding has m = 0 (adds nothing).
+    uint k = 0;
+    for (; k + 4 <= n; k += 4) {
+        const f32x4 b0 = load(pos + 4 * idx_[k]), b1 = load(pos + 4 * idx_[k + 1]);
+        const f32x4 b2 = load(pos + 4 * idx_[k + 2]), b3 = load(pos + 4 * idx_[k + 3]);
+        const f32x4 xy01 = __builtin_shufflevector(b0, b1, 0, 4, 1, 5), xy23 = __builtin_shufflevector(b2, b3, 0, 4, 1, 5);
+        const f32x4 zm01 = __builtin_shufflevector(b0, b1, 2, 6, 3, 7), zm23 = __builtin_shufflevector(b2, b3, 2, 6, 3, 7);
+        *(f32x4*)(sx_ + k) = __builtin_shufflevector(xy01, xy23, 0, 1, 4, 5);
+        *(f32x4*)(sy_ + k) = __builtin_shufflevector(xy01, xy23, 2, 3, 6, 7);
+        *(f32x4*)(sz_ + k) = __builtin_shufflevector(zm01, zm23, 0, 1, 4, 5);
+        *(f32x4*)(sm_ + k) = __builtin_shufflevector(zm01, zm23, 2, 3, 6, 7);
+    }
+    for (; k < padded_; k++) {
+        const bool real = k < n;
+        const uint j = real ? idx_[k] : 0;
+        sx_[k] = real ? pos[4 * j] : 0.0f;
+        sy_[k] = real ? pos[4 * j + 1] : 0.0f;
+        sz_[k] = real ? pos[4 * j + 2] : 0.0f;
+        sm_[k] = real ? pos[4 * j + 3] : 0.0f;
     }
 
     nodeCount_ = 0;
@@ -232,6 +285,28 @@ static inline void push(float x, float y, float z, float m, uint gfirst, uint gc
     listLen_++;
 }
 
+// Appends sorted bodies [first, first + count) to the list, 4 at a time.
+static void pushRange(uint first, uint count, uint gfirst, uint gcount, float eps2) {
+    while (count > 0) {
+        if (listLen_ == LIST_CAP) flush(gfirst, gcount, eps2);
+        const uint take = (count < LIST_CAP - listLen_) ? count : LIST_CAP - listLen_;
+        uint j = 0;
+        for (; j + 4 <= take; j += 4) {
+            storeu(lx_ + listLen_ + j, loadu(sx_ + first + j));
+            storeu(ly_ + listLen_ + j, loadu(sy_ + first + j));
+            storeu(lz_ + listLen_ + j, loadu(sz_ + first + j));
+            storeu(lm_ + listLen_ + j, loadu(sm_ + first + j));
+        }
+        for (; j < take; j++) {
+            lx_[listLen_ + j] = sx_[first + j]; ly_[listLen_ + j] = sy_[first + j];
+            lz_[listLen_ + j] = sz_[first + j]; lm_[listLen_ + j] = sm_[first + j];
+        }
+        listLen_ += take;
+        first += take;
+        count -= take;
+    }
+}
+
 // Accelerations (without G) of sorted bodies [first, first + count), in groups
 // of groupSize. Writes outIdx[k] (original index) and outAcc[4k..4k+2].
 // Returns the number of interactions.
@@ -241,6 +316,12 @@ extern "C" double forces(uint first, uint count, float theta, float eps2, uint g
     if (groupSize < 1) groupSize = 1;
     const float invTheta = 1.0f / fmax_(theta, 0.05f);
     double interactions = 0;
+
+    // Compact walk records for this theta.
+    for (uint i = 0; i < nodeCount_; i++) {
+        const Node& nd = nodes_[i];
+        hot_[i] = {nd.cx, nd.cy, nd.cz, nd.m, nd.size * invTheta + nd.off, nd.next | (nd.leaf ? LEAF : 0u), nd.first, nd.count};
+    }
 
     for (uint g = first; g < first + count; g += groupSize) {
         const uint gcount = (g + groupSize <= first + count) ? groupSize : first + count - g;
@@ -255,18 +336,17 @@ extern "C" double forces(uint first, uint count, float theta, float eps2, uint g
 
         // Stackless walk: descend into node + 1, or skip to node.next.
         for (uint node = 0; node < nodeCount_;) {
-            const Node& nd = nodes_[node];
-            const float dx = fmax_(fmax_(bminx - nd.cx, nd.cx - bmaxx), 0.0f);
-            const float dy = fmax_(fmax_(bminy - nd.cy, nd.cy - bmaxy), 0.0f);
-            const float crit = nd.size * invTheta + nd.off;
-            if (dx * dx + dy * dy > crit * crit) {
-                push(nd.cx, nd.cy, nd.cz, nd.m, g, gcount, eps2); // far from the whole group
+            const Hot& h = hot_[node];
+            const float dx = fmax_(fmax_(bminx - h.cx, h.cx - bmaxx), 0.0f);
+            const float dy = fmax_(fmax_(bminy - h.cy, h.cy - bmaxy), 0.0f);
+            if (dx * dx + dy * dy > h.crit * h.crit) {
+                push(h.cx, h.cy, h.cz, h.m, g, gcount, eps2); // far from the whole group
                 listed++;
-                node = nd.next;
-            } else if (nd.leaf) {
-                for (uint i = nd.first; i < nd.first + nd.count; i++) push(sx_[i], sy_[i], sz_[i], sm_[i], g, gcount, eps2);
-                listed += nd.count;
-                node = nd.next;
+                node = h.next & ~LEAF;
+            } else if (h.next & LEAF) {
+                pushRange(h.first, h.count, g, gcount, eps2); // opened leaf: its bodies
+                listed += h.count;
+                node = h.next & ~LEAF;
             } else {
                 node++;
             }
