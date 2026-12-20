@@ -31,6 +31,7 @@ Every step runs entirely in compute shaders (`src/bh/shaders.js`):
    - *stack*: per-body walk with a private stack
    - *group*: 64 neighbouring bodies walk together and share an interaction list (Bonsai-style); ~3× more
      accurate at the same θ; many barriers and shared atomics, so its speed varies most between GPUs
+   - the page picks among these automatically (see below)
 
 GPU time per step on Intel HD 630 (galaxy, θ = 0.8, ropes): 32K ≈ 5.3 ms, 65K ≈ 10–15 ms, 131K ≈ 28 ms.
 At θ = 1.0: 4.1 / 10.0 / 22 ms. All-pairs at 32K is ≈ 134 ms per step.
@@ -86,6 +87,21 @@ Accuracy vs spline-softened direct sums (20K clustered bodies, ε = 0.02, grid 2
 
 Speed vs Barnes–Hut at equal accuracy (GPU ms/step): ~2% error: BH 12.5 / TreePM 15.3 (65K),
 53 / 63 (262K); ~1% error: BH 27 / TreePM 17 (65K), 126 / 72 (262K).
+
+## Portability and autotuning
+
+Nothing is tuned for one GPU. Kernel variants whose relative speed depends on the hardware are measured
+on the running simulation (`src/autotune.js`): for the first frames each frame uses the next variant, its
+GPU time comes from timestamp queries, and the fastest is kept (retuned when body count, mode or θ change).
+Every variant computes a valid step, so tuning costs nothing. Without timestamp queries a middle-of-the-road
+default is used.
+
+- all-pairs: workgroup size {64, 128, 256} × bodies per thread {1, 2, 4} (default 256 × 1)
+- Barnes–Hut: ropes with leaf buckets {1, 4, 8, 16}, per-body stack, per-group (default ropes, leaf 8)
+- TreePM: short-range leaf buckets {1, 2, 4, 8, 16} (default 4)
+
+All kernels fit WebGPU's default limits (≤ 8 storage buffers per stage, ≤ 16 KiB workgroup memory, ≤ 256
+invocations), so no adapter-specific limits are requested apart from buffer sizes.
 
 ## Performance
 

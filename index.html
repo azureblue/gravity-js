@@ -72,13 +72,8 @@
   <div class="row"><label for="size">Point size</label><input id="size" type="range" min="0.5" max="6" step="0.25" value="1.5"><output></output></div>
   <div class="row two"><label for="trails">Trails</label><input id="trails" type="checkbox"></div>
   <div class="row"><label for="trailFade">Trail length</label><input id="trailFade" type="range" min="0.5" max="0.99" step="0.01" value="0.9"><output></output></div>
-  <details>
-    <summary>Kernel tuning</summary>
-    <div class="row two"><label for="wg">Workgroup</label>
-      <select id="wg"><option>64</option><option>128</option><option selected>256</option></select></div>
-    <div class="row two"><label for="bpt">Bodies/thread</label>
-      <select id="bpt"><option selected>1</option><option>2</option><option>4</option></select></div>
-  </details>
+  <div class="row two"><label for="kernel" title="Workgroup size × bodies per thread. Auto times every variant on this GPU for a few frames and keeps the fastest.">Kernel</label>
+    <select id="kernel"><option value="auto" selected>Auto</option></select></div>
   <div id="stats"></div>
   <div id="gpu"></div>
   <div id="help">Drag: pan · Wheel: zoom · Space: pause<br>R: reset · T: trails · F: fit · H: hide panel</div>

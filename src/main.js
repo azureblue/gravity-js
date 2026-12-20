@@ -2,6 +2,7 @@ import { Simulation } from './simulation.js';
 import { Renderer } from './renderer.js';
 import { Camera2D } from './camera2d.js';
 import { GpuTimer } from './timer.js';
+import { Autotuner } from './autotune.js';
 import { PRESETS, generatePreset } from './presets.js';
 
 const $ = (id) => document.getElementById(id);
@@ -103,6 +104,7 @@ async function init() {
     const data = generatePreset(ui.preset, ui.count, (Math.random() * 2 ** 31) | 0, { heavyOnly: ui.heavyOnly });
     sim.load(data.pos, data.vel, data.heavy);
     timer.resetStepCost();
+    tuner.reset(); // the best kernel depends on body count and mode
     renderer.bindSimulation(sim);
     massRef = data.massRef;
     speedScale = p.speedScale;
@@ -140,10 +142,20 @@ async function init() {
     updateCountOptions();
     reset({ fromPreset: false });
   });
-  const applyKernel = () => {
-    sim.setKernel(parseInt($('wg').value, 10), parseInt($('bpt').value, 10));
+  // Kernel variants (workgroup size x bodies per thread): which is fastest
+  // depends on the GPU, so it is measured instead of assumed.
+  const kernels = [];
+  for (const wg of [64, 128, 256]) for (const bpt of [1, 2, 4]) kernels.push({ label: `${wg} × ${bpt}`, wg, bpt });
+  const tuner = new Autotuner(kernels, { fallback: kernels.findIndex((k) => k.wg === 256 && k.bpt === 1), enabled: timer.enabled });
+  timer.onSample = (tag, raw, steps) => steps > 0 && tuner.record(tag, raw[0] / steps);
+  let kernelChoice = 'auto';
+  kernels.forEach((k, i) => $('kernel').add(new Option(k.label, String(i))));
+  $('kernel').addEventListener('change', (e) => {
+    kernelChoice = e.target.value;
+    if (kernelChoice === 'auto') tuner.reset();
+    else sim.setKernel(kernels[+kernelChoice].wg, kernels[+kernelChoice].bpt);
     timer.resetStepCost();
-  };
+  });
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
   if (!timer.enabled) {
     // Auto needs GPU timestamps.
@@ -151,8 +163,6 @@ async function init() {
     $('auto').checked = false;
     $('auto').disabled = true;
   }
-  $('wg').addEventListener('change', applyKernel);
-  $('bpt').addEventListener('change', applyKernel);
 
   $('reset').addEventListener('click', () => reset({ fromPreset: false }));
   $('pause').addEventListener('click', () => setPaused(!ui.paused));
@@ -234,6 +244,12 @@ async function init() {
     camera.update(w / h);
 
     const encoder = device.createCommandEncoder();
+    let tag = -1;
+    if (kernelChoice === 'auto') {
+      const pick = tuner.next();
+      sim.setKernel(pick.config.wg, pick.config.bpt);
+      tag = pick.tag;
+    }
     const steps = ui.paused ? 0 : stepsThisFrame();
     if (steps > 0) {
       sim.step(
@@ -254,7 +270,7 @@ async function init() {
       trailFade: ui.trailFade,
       timer,
     });
-    timer.resolve(encoder, steps);
+    timer.resolve(encoder, steps, tag);
     device.queue.submit([encoder.finish()]);
     timer.collect();
 
@@ -286,6 +302,7 @@ async function init() {
             `GPU busy     ${Math.min(100, (busy * fps) / 10).toFixed(0)} %\n` +
             `Step cost    ${timer.stepMs.toFixed(2)} ms\n`
           : 'GPU timing   unavailable\n') +
+        `Kernel       ${kernelChoice === 'auto' ? tuner.status : kernels[+kernelChoice].label}\n` +
         `Sim time     ${sim.time.toFixed(2)}`;
       frames = 0;
       stepsSinceStats = 0;

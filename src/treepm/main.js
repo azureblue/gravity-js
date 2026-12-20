@@ -4,6 +4,7 @@ import { TreePMSimulation } from './simulation.js';
 import { Renderer } from '../renderer.js';
 import { Camera2D } from '../camera2d.js';
 import { GpuTimer } from '../timer.js';
+import { Autotuner } from '../autotune.js';
 import { PRESETS, generatePreset } from '../presets.js';
 
 const $ = (id) => document.getElementById(id);
@@ -115,6 +116,8 @@ async function init() {
     massRef = data.massRef;
     speedScale = p.speedScale;
     timer.ms.fill(0); // step cost changed: re-measure
+    timer.resetStepCost();
+    tuner.reset();
   }
 
   function setPaused(v) {
@@ -135,6 +138,12 @@ async function init() {
     reset({ fromPreset: false });
   });
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
+  // Leaf-bucket size of the short-range walk: the fastest depends on the GPU,
+  // so it is measured on the running simulation (fallback without timestamps: 4).
+  const variants = [1, 2, 4, 8, 16].map((leafSize) => ({ label: `leaf ${leafSize}`, leafSize }));
+  const tuner = new Autotuner(variants, { fallback: 2, enabled: timer.enabled });
+  timer.onSample = (tag, raw, steps) => steps > 0 && tuner.record(tag, raw[TIMER_FORCE]);
+  $('theta').addEventListener('change', () => tuner.reset());
   $('grid').addEventListener('change', (e) => {
     ui.grid = parseInt(e.target.value, 10);
     reset({ fromPreset: false });
@@ -222,9 +231,12 @@ async function init() {
 
     const encoder = device.createCommandEncoder();
     const steps = ui.paused ? 0 : stepsThisFrame();
+    let tag = -1;
     let statsRequested = false;
     if (steps > 0) {
-      sim.step(encoder, { dt: ui.dt, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps }, timer);
+      const pick = tuner.next();
+      tag = pick.tag;
+      sim.step(encoder, { dt: ui.dt, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, leafSize: pick.config.leafSize }, timer);
       stepsSinceStats += steps;
       if (wantStats) statsRequested = sim.requestStats(encoder);
     }
@@ -239,7 +251,7 @@ async function init() {
       timer,
       timerPair: TIMER_RENDER,
     });
-    timer.resolve(encoder, steps);
+    timer.resolve(encoder, steps, tag);
     device.queue.submit([encoder.finish()]);
     timer.collect();
     if (statsRequested) {
@@ -279,6 +291,7 @@ async function init() {
             `GPU render   ${t[TIMER_RENDER].toFixed(2)} ms/frame\n` +
             `GPU busy     ${Math.min(100, (busy * fps) / 10).toFixed(0)} %\n`
           : 'GPU timing   unavailable\n') +
+        `Short walk   ${tuner.status}\n` +
         `Sim time     ${sim.time.toFixed(2)}`;
       frames = 0;
       stepsSinceStats = 0;

@@ -44,14 +44,15 @@ export class GpuTimer {
   }
 
   // Call at the end of encoding. steps: simulation steps in this frame's compute pass (0 if none).
-  resolve(encoder, steps) {
+  // tag: passed back to onSample(tag, rawMs, steps) with this frame's raw pair durations.
+  resolve(encoder, steps, tag = -1) {
     if (!this.enabled || this.inFlight >= 3) return;
     const buf =
       this.free.pop() ??
       this.device.createBuffer({ size: this.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     encoder.resolveQuerySet(this.querySet, 0, this.pairs * 2, this.resolveBuffer, 0);
     encoder.copyBufferToBuffer(this.resolveBuffer, 0, buf, 0, this.size);
-    this.pending = { buf, steps, generation: this.generation };
+    this.pending = { buf, steps, tag, generation: this.generation };
   }
 
   // Call after queue.submit().
@@ -62,12 +63,14 @@ export class GpuTimer {
     this.inFlight++;
     p.buf.mapAsync(GPUMapMode.READ).then(() => {
       const t = new BigUint64Array(p.buf.getMappedRange());
+      const raw = new Array(this.pairs).fill(0);
       for (let k = 0; k < this.pairs; k++) {
         const a = t[2 * k], b = t[2 * k + 1];
         if (b <= a) continue;
-        const d = Number(b - a) / 1e6;
+        const d = (raw[k] = Number(b - a) / 1e6);
         this.ms[k] = this.ms[k] ? this.ms[k] + 0.1 * (d - this.ms[k]) : d;
       }
+      if (p.generation === this.generation) this.onSample?.(p.tag, raw, p.steps);
       const c = t[1] > t[0] ? Number(t[1] - t[0]) / 1e6 : 0;
       if (p.steps > 0 && c > 0 && p.generation === this.generation) {
         const per = c / p.steps;
