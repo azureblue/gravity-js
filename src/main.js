@@ -1,0 +1,305 @@
+import { Simulation } from './simulation.js';
+import { Renderer } from './renderer.js';
+import { Camera2D } from './camera2d.js';
+import { GpuTimer } from './timer.js';
+import { PRESETS, generatePreset } from './presets.js';
+
+const $ = (id) => document.getElementById(id);
+
+function fail(msg) {
+  const el = $('error');
+  el.textContent = msg;
+  el.style.display = 'flex';
+  $('panel').classList.add('hidden');
+}
+
+async function init() {
+  if (!navigator.gpu) {
+    fail('WebGPU is not available in this browser. Try a recent Chrome/Edge, or Firefox/Safari with WebGPU enabled.');
+    return;
+  }
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) {
+    fail('No WebGPU adapter found.');
+    return;
+  }
+  const device = await adapter.requestDevice({
+    requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
+    requiredLimits: {
+      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+      maxBufferSize: adapter.limits.maxBufferSize,
+    },
+  });
+  device.lost.then((info) => fail(`WebGPU device lost: ${info.message}`));
+  device.addEventListener('uncapturederror', (e) => console.error(e.error.message));
+
+  const canvas = $('canvas');
+  const context = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: 'opaque' });
+
+  const sim = new Simulation(device);
+  const renderer = new Renderer(device, context, format);
+  const camera = new Camera2D();
+  const timer = new GpuTimer(device);
+
+  // Show which GPU we got: a software/fallback adapter is ~100x slower.
+  const info = adapter.info ?? {};
+  const gpuName = [info.vendor, info.architecture, info.description].filter(Boolean).join(' · ') || 'unknown GPU';
+  const software = adapter.isFallbackAdapter || info.isFallbackAdapter || /swiftshader|llvmpipe|software/i.test(gpuName);
+  $('gpu').textContent = (software ? '⚠ Software rendering: ' : 'GPU: ') + gpuName;
+  $('gpu').classList.toggle('warn', software);
+
+  // ---------- UI state ----------
+  const ui = {
+    preset: 'galaxy',
+    count: 16384,
+    dt: 0.001,
+    substeps: 4,
+    budget: 10, // ms of GPU compute per frame when autoSteps is on
+    autoSteps: true,
+    softening: 0.02,
+    G: 1,
+    brightness: 1,
+    size: 1.5,
+    trails: false,
+    trailFade: 0.9,
+    paused: false,
+    heavyOnly: false,
+  };
+  let massRef = 1;
+  let speedScale = 1;
+
+  const presetSel = $('preset');
+  for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
+
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toFixed(3), budget: (v) => `${v} ms` };
+  function bindSlider(id) {
+    const input = $(id);
+    const out = input.nextElementSibling;
+    const show = () => (out.textContent = (fmt[id] ?? ((v) => String(v)))(ui[id]));
+    input.value = ui[id];
+    show();
+    input.addEventListener('input', () => {
+      ui[id] = parseFloat(input.value);
+      show();
+    });
+    return () => {
+      input.value = ui[id];
+      show();
+    };
+  }
+  const refresh = ['dt', 'substeps', 'budget', 'softening', 'G', 'brightness', 'size', 'trailFade'].map(bindSlider);
+  const refreshAll = () => refresh.forEach((f) => f());
+
+  function reset({ fromPreset = true } = {}) {
+    const p = PRESETS[ui.preset];
+    if (fromPreset) {
+      ui.dt = p.dt;
+      ui.softening = p.softening;
+      camera.set(p.view);
+      refreshAll();
+    }
+    const data = generatePreset(ui.preset, ui.count, (Math.random() * 2 ** 31) | 0, { heavyOnly: ui.heavyOnly });
+    sim.load(data.pos, data.vel, data.heavy);
+    timer.resetStepCost();
+    renderer.bindSimulation(sim);
+    massRef = data.massRef;
+    speedScale = p.speedScale;
+  }
+
+  function setPaused(v) {
+    ui.paused = v;
+    $('pause').textContent = v ? 'Resume' : 'Pause';
+  }
+  function setTrails(v) {
+    ui.trails = v;
+    $('trails').checked = v;
+  }
+
+  presetSel.addEventListener('change', () => {
+    ui.preset = presetSel.value;
+    reset();
+  });
+  $('count').addEventListener('change', (e) => {
+    ui.count = parseInt(e.target.value, 10);
+    reset({ fromPreset: false });
+  });
+  // Huge counts are only sane when just a few heavy bodies attract
+  // (all pairs at 1M bodies would be 10^12 interactions per step).
+  function updateCountOptions() {
+    const countSel = $('count');
+    for (const opt of countSel.options) opt.disabled = opt.hasAttribute('data-heavy') && !ui.heavyOnly;
+    if (countSel.selectedOptions[0].disabled) {
+      countSel.value = '262144';
+      ui.count = 262144;
+    }
+  }
+  $('mode').addEventListener('change', (e) => {
+    ui.heavyOnly = e.target.value === 'heavy';
+    updateCountOptions();
+    reset({ fromPreset: false });
+  });
+  const applyKernel = () => {
+    sim.setKernel(parseInt($('wg').value, 10), parseInt($('bpt').value, 10));
+    timer.resetStepCost();
+  };
+  $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
+  if (!timer.enabled) {
+    // Auto needs GPU timestamps.
+    ui.autoSteps = false;
+    $('auto').checked = false;
+    $('auto').disabled = true;
+  }
+  $('wg').addEventListener('change', applyKernel);
+  $('bpt').addEventListener('change', applyKernel);
+
+  $('reset').addEventListener('click', () => reset({ fromPreset: false }));
+  $('pause').addEventListener('click', () => setPaused(!ui.paused));
+  $('fit').addEventListener('click', () => camera.set(PRESETS[ui.preset].view));
+  $('trails').addEventListener('change', (e) => setTrails(e.target.checked));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+    switch (e.key.toLowerCase()) {
+      case ' ': setPaused(!ui.paused); e.preventDefault(); break;
+      case 'r': reset({ fromPreset: false }); break;
+      case 't': setTrails(!ui.trails); break;
+      case 'f': camera.set(PRESETS[ui.preset].view); break;
+      case 'h': $('panel').classList.toggle('hidden'); break;
+    }
+  });
+
+  // ---------- Pan / zoom ----------
+  let drag = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture(e.pointerId);
+    canvas.classList.add('dragging');
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    camera.pan(e.clientX - drag.x, e.clientY - drag.y, canvas.clientWidth, canvas.clientHeight);
+    drag = { x: e.clientX, y: e.clientY };
+    renderer.clearNextFrame = true;
+  });
+  const endDrag = () => {
+    drag = null;
+    canvas.classList.remove('dragging');
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const r = canvas.getBoundingClientRect();
+      const scale = e.deltaMode === 1 ? 33 : 1; // lines -> pixels
+      camera.zoomAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, Math.exp(e.deltaY * scale * 0.0015));
+      renderer.clearNextFrame = true;
+    },
+    { passive: false },
+  );
+
+  // ---------- Main loop ----------
+  updateCountOptions();
+  reset();
+  setTrails(ui.trails);
+
+  const statsEl = $('stats');
+  let frames = 0;
+  let stepsSinceStats = 0;
+  let lastStats = performance.now();
+  let lastFrame = lastStats;
+  let worstFrame = 0;
+  let bestFrame = Infinity;
+  let intervals = [];
+
+  // Steps this frame: in auto mode, as many as fit in the GPU budget (at most
+  // the slider value), so the GPU keeps headroom for drawing and compositing.
+  function stepsThisFrame() {
+    if (!ui.autoSteps || !timer.stepMs) return ui.substeps;
+    return Math.max(1, Math.min(ui.substeps, Math.floor(ui.budget / timer.stepMs)));
+  }
+
+  function frame(now) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    renderer.resize(w, h);
+    camera.update(w / h);
+
+    const encoder = device.createCommandEncoder();
+    const steps = ui.paused ? 0 : stepsThisFrame();
+    if (steps > 0) {
+      sim.step(
+        encoder,
+        { dt: ui.dt, G: ui.G, softening: ui.softening, substeps: steps, heavyOnly: ui.heavyOnly },
+        timer.writes(0, 1),
+      );
+      stepsSinceStats += steps;
+    }
+    renderer.render(encoder, sim, camera, {
+      radius: 0.0025 * ui.size,
+      minPixels: ui.size * dpr,
+      // Keep overall image brightness roughly independent of body count.
+      brightness: 0.35 * ui.brightness * Math.sqrt(16384 / sim.count),
+      speedScale,
+      massRef,
+      trails: ui.trails,
+      trailFade: ui.trailFade,
+      timer,
+    });
+    timer.resolve(encoder, steps);
+    device.queue.submit([encoder.finish()]);
+    timer.collect();
+
+    frames++;
+    const interval = now - lastFrame;
+    lastFrame = now;
+    intervals.push(interval);
+    worstFrame = Math.max(worstFrame, interval);
+    bestFrame = Math.min(bestFrame, interval);
+    const elapsed = now - lastStats;
+    if (elapsed > 500) {
+      const fps = (frames * 1000) / elapsed;
+      const sps = (stepsSinceStats * 1000) / elapsed;
+      const sources = sim.sources(ui.heavyOnly);
+      const pairs = sps * sim.count * sources;
+      // A frame that took >1.5x the display interval means a missed refresh (visible stutter).
+      const dropped = intervals.filter((x) => x > bestFrame * 1.5).length;
+      const busy = timer.computeMs + timer.renderMs;
+      statsEl.textContent =
+        `FPS          ${fps.toFixed(1)}  (worst ${worstFrame.toFixed(0)} ms)\n` +
+        `Dropped      ${dropped} of ${intervals.length} frames\n` +
+        `Bodies       ${sim.count.toLocaleString()}` +
+        (sources < sim.count ? ` (${sources} attract)` : '') +
+        `\nSteps/s      ${sps.toFixed(0)}\n` +
+        `Interactions ${pairs >= 1e9 ? (pairs / 1e9).toFixed(2) + ' G' : (pairs / 1e6).toFixed(1) + ' M'}/s\n` +
+        (timer.enabled
+          ? `GPU compute  ${timer.computeMs.toFixed(2)} ms/frame\n` +
+            `GPU render   ${timer.renderMs.toFixed(2)} ms/frame\n` +
+            `GPU busy     ${Math.min(100, (busy * fps) / 10).toFixed(0)} %\n` +
+            `Step cost    ${timer.stepMs.toFixed(2)} ms\n`
+          : 'GPU timing   unavailable\n') +
+        `Sim time     ${sim.time.toFixed(2)}`;
+      frames = 0;
+      stepsSinceStats = 0;
+      worstFrame = 0;
+      bestFrame = Infinity;
+      intervals = [];
+      lastStats = now;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+init().catch((e) => {
+  console.error(e);
+  fail(String(e));
+});
