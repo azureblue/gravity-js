@@ -1,0 +1,363 @@
+// Barnes–Hut on the CPU: a WebAssembly SIMD kernel (src/cpu/bh.cpp) in Web
+// Workers. Every worker builds the whole tree from all positions (no shared
+// memory) and computes accelerations for its range of the Morton-sorted bodies,
+// in groups of nearby bodies that share one tree walk. The main thread
+// integrates. WebGPU only draws.
+//
+// Stepping and drawing are decoupled as on the CPU all-pairs page. Leaf and
+// group sizes are autotuned from the workers' timings.
+import { Renderer } from '../renderer.js';
+import { Camera2D } from '../camera2d.js';
+import { PRESETS, generatePreset } from '../presets.js';
+import { Autotuner } from '../autotune.js';
+
+const $ = (id) => document.getElementById(id);
+
+function fail(msg) {
+  const el = $('error');
+  el.textContent = msg;
+  el.style.display = 'flex';
+  $('panel').classList.add('hidden');
+}
+
+async function init() {
+  if (!navigator.gpu) {
+    fail('WebGPU is not available in this browser (it is used for drawing). Try a recent Chrome/Edge, or Firefox/Safari with WebGPU enabled.');
+    return;
+  }
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) {
+    fail('No WebGPU adapter found.');
+    return;
+  }
+  const device = await adapter.requestDevice();
+  device.lost.then((info) => fail(`WebGPU device lost: ${info.message}`));
+  device.addEventListener('uncapturederror', (e) => console.error(e.error.message));
+
+  let wasmModule;
+  try {
+    wasmModule = await WebAssembly.compileStreaming(fetch(new URL('./bh.wasm', import.meta.url)));
+  } catch (e) {
+    fail(`Could not load the WebAssembly kernel (needs SIMD support): ${e.message}`);
+    return;
+  }
+
+  const canvas = $('canvas');
+  const context = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: 'opaque' });
+  const renderer = await Renderer.create(device, context, format);
+  const camera = new Camera2D();
+
+  const cores = navigator.hardwareConcurrency || 4;
+  $('gpu').textContent = `CPU: ${cores} logical cores · WebAssembly SIMD128`;
+
+  // ---------- UI state ----------
+  const ui = {
+    preset: 'galaxy',
+    count: 65536,
+    theta: 0.8,
+    threads: cores,
+    dt: 0.001,
+    substeps: 4,
+    softening: 0.02,
+    G: 1,
+    brightness: 1,
+    size: 1.5,
+    trails: false,
+    trailFade: 0.9,
+    paused: false,
+  };
+  let massRef = 1;
+  let speedScale = 1;
+
+  const presetSel = $('preset');
+  for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
+  for (let t = 1; t <= cores; t++) $('threads').add(new Option(String(t), String(t), false, t === ui.threads));
+
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toFixed(3), theta: (v) => v.toFixed(2) };
+  function bindSlider(id) {
+    const input = $(id);
+    const out = input.nextElementSibling;
+    const show = () => (out.textContent = (fmt[id] ?? ((v) => String(v)))(ui[id]));
+    input.value = ui[id];
+    show();
+    input.addEventListener('input', () => {
+      ui[id] = parseFloat(input.value);
+      show();
+    });
+    return () => {
+      input.value = ui[id];
+      show();
+    };
+  }
+  const refresh = ['dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'trailFade'].map(bindSlider);
+  const refreshAll = () => refresh.forEach((f) => f());
+
+  // ---------- Simulation state (CPU side) ----------
+  let n = 0;
+  let pos = new Float32Array(0);
+  let vel = new Float32Array(0);
+  let posBuffer, velBuffer;
+  const view = { posBuffers: [], velBuffer: null, current: 0, count: 0 }; // what the Renderer reads
+  let workers = [];
+  let generation = 0; // bumped on reset/threads change; stale results are dropped
+  let ready = false;
+  let inFlight = false;
+  let dirty = false;
+  let simTime = 0;
+  let stepsThisFrame = 0;
+  let stepsSinceStats = 0;
+  let stepMs = 0;
+  let buildMs = 0;
+  let forceMs = 0;
+  let interactionsPerBody = 0;
+
+  // Leaf size (bodies per tree leaf) x group size (bodies sharing one walk):
+  // the fastest depends on the CPU (caches), so it is measured.
+  const variants = [[4, 8], [8, 16], [8, 32], [16, 32], [16, 64]].map(([leaf, group]) => ({ label: `leaf ${leaf}, group ${group}`, leaf, group }));
+  const tuner = new Autotuner(variants, { fallback: 1, warmup: 1, samples: 3 });
+
+  // Resolves with the worker's next reply of the expected type. A reply to an
+  // older request (e.g. a step still running when the slices change) is ignored.
+  function request(worker, msg) {
+    const expect = msg.type === 'init' ? 'ready' : 'done';
+    return new Promise((resolve) => {
+      worker.onmessage = (e) => e.data.type === expect && resolve(e.data);
+      worker.postMessage(msg);
+    });
+  }
+
+  function createWorkers(count) {
+    workers.forEach((w) => w.terminate());
+    workers = Array.from({ length: count }, () => {
+      const w = new Worker(new URL('./bh_worker.js', import.meta.url));
+      w.onerror = (e) => fail(`CPU worker failed: ${e.message}`);
+      return w;
+    });
+  }
+
+  // Every worker gets the module and n; slices are ranges of the sorted bodies.
+  async function partition() {
+    const gen = ++generation;
+    ready = false;
+    inFlight = false;
+    const active = workers.slice(0, Math.max(1, Math.min(workers.length, Math.floor(n / 64))));
+    const per = Math.ceil(n / active.length / 64) * 64; // whole groups per worker
+    view.slices = active.map((w, k) => ({ w, first: k * per, count: Math.max(0, Math.min(per, n - k * per)) }))
+      .filter((s) => s.count > 0);
+    await Promise.all(view.slices.map((s) => request(s.w, { type: 'init', module: wasmModule, n })));
+    if (gen !== generation) return;
+    ready = true;
+    stepMs = 0;
+    tuner.reset();
+  }
+
+  async function reset({ fromPreset = true } = {}) {
+    const p = PRESETS[ui.preset];
+    if (fromPreset) {
+      ui.dt = p.dt;
+      ui.softening = p.softening;
+      camera.set(p.view);
+      refreshAll();
+    }
+    const data = generatePreset(ui.preset, ui.count, (Math.random() * 2 ** 31) | 0, { heavyOnly: false });
+    n = ui.count;
+    pos = data.pos;
+    vel = data.vel;
+    massRef = data.massRef;
+    speedScale = p.speedScale;
+    simTime = 0;
+
+    posBuffer?.destroy();
+    velBuffer?.destroy();
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    posBuffer = device.createBuffer({ size: 16 * n, usage });
+    velBuffer = device.createBuffer({ size: 16 * n, usage });
+    Object.assign(view, { posBuffers: [posBuffer], velBuffer, count: n });
+    renderer.bindSimulation(view);
+    dirty = true;
+    await partition();
+  }
+
+  // One step: every worker builds the tree and computes its range; then kick + drift here.
+  function runStep() {
+    if (!ready || inFlight || ui.paused || stepsThisFrame >= ui.substeps) return;
+    inFlight = true;
+    const gen = generation;
+    const t0 = performance.now();
+    const { config, tag } = tuner.next();
+    const base = { type: 'step', pos, theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group };
+    Promise.all(view.slices.map((s) => request(s.w, { ...base, first: s.first, count: s.count }))).then((results) => {
+      if (gen !== generation) return;
+      const kick = ui.G * ui.dt, dt = ui.dt;
+      let inter = 0, b = 0, f = 0;
+      for (const r of results) {
+        const { idx, acc } = r;
+        for (let k = 0; k < idx.length; k++) {
+          const i = 4 * idx[k];
+          for (let c = 0; c < 3; c++) {
+            vel[i + c] += acc[4 * k + c] * kick;
+            pos[i + c] += vel[i + c] * dt;
+          }
+        }
+        inter += r.interactions;
+        b = Math.max(b, r.buildMs);
+        f = Math.max(f, r.forceMs);
+      }
+      tuner.record(tag, b + f);
+      const ms = performance.now() - t0;
+      const ema = (old, v) => (old ? old + 0.1 * (v - old) : v);
+      stepMs = ema(stepMs, ms);
+      buildMs = ema(buildMs, b);
+      forceMs = ema(forceMs, f);
+      interactionsPerBody = inter / n;
+      simTime += ui.dt;
+      stepsThisFrame++;
+      stepsSinceStats++;
+      dirty = true;
+      inFlight = false;
+      runStep();
+    });
+  }
+
+  function setPaused(v) {
+    ui.paused = v;
+    $('pause').textContent = v ? 'Resume' : 'Pause';
+    if (!v) runStep();
+  }
+  function setTrails(v) {
+    ui.trails = v;
+    $('trails').checked = v;
+  }
+
+  presetSel.addEventListener('change', () => {
+    ui.preset = presetSel.value;
+    reset();
+  });
+  $('count').addEventListener('change', (e) => {
+    ui.count = parseInt(e.target.value, 10);
+    reset({ fromPreset: false });
+  });
+  $('threads').addEventListener('change', (e) => {
+    ui.threads = parseInt(e.target.value, 10);
+    createWorkers(ui.threads);
+    partition(); // keeps the current state
+  });
+  $('theta').addEventListener('change', () => tuner.reset()); // changes the work per variant
+  $('reset').addEventListener('click', () => reset({ fromPreset: false }));
+  $('pause').addEventListener('click', () => setPaused(!ui.paused));
+  $('fit').addEventListener('click', () => camera.set(PRESETS[ui.preset].view));
+  $('trails').addEventListener('change', (e) => setTrails(e.target.checked));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+    switch (e.key.toLowerCase()) {
+      case ' ': setPaused(!ui.paused); e.preventDefault(); break;
+      case 'r': reset({ fromPreset: false }); break;
+      case 't': setTrails(!ui.trails); break;
+      case 'f': camera.set(PRESETS[ui.preset].view); break;
+      case 'h': $('panel').classList.toggle('hidden'); break;
+    }
+  });
+
+  // ---------- Pan / zoom ----------
+  let drag = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture(e.pointerId);
+    canvas.classList.add('dragging');
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    camera.pan(e.clientX - drag.x, e.clientY - drag.y, canvas.clientWidth, canvas.clientHeight);
+    drag = { x: e.clientX, y: e.clientY };
+    renderer.clearNextFrame = true;
+  });
+  const endDrag = () => {
+    drag = null;
+    canvas.classList.remove('dragging');
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const r = canvas.getBoundingClientRect();
+      const scale = e.deltaMode === 1 ? 33 : 1;
+      camera.zoomAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, Math.exp(e.deltaY * scale * 0.0015));
+      renderer.clearNextFrame = true;
+    },
+    { passive: false },
+  );
+
+  // ---------- Main loop ----------
+  createWorkers(ui.threads);
+  await reset();
+  setTrails(ui.trails);
+
+  const statsEl = $('stats');
+  let frames = 0;
+  let lastStats = performance.now();
+
+  function frame(now) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    renderer.resize(w, h);
+    camera.update(w / h);
+
+    if (dirty) {
+      device.queue.writeBuffer(posBuffer, 0, pos);
+      device.queue.writeBuffer(velBuffer, 0, vel);
+      dirty = false;
+    }
+    const encoder = device.createCommandEncoder();
+    renderer.render(encoder, view, camera, {
+      radius: 0.0025 * ui.size,
+      minPixels: ui.size * dpr,
+      brightness: 0.35 * ui.brightness * Math.sqrt(16384 / n),
+      speedScale,
+      massRef,
+      trails: ui.trails,
+      trailFade: ui.trailFade,
+    });
+    device.queue.submit([encoder.finish()]);
+
+    stepsThisFrame = 0;
+    runStep();
+
+    frames++;
+    const elapsed = now - lastStats;
+    if (elapsed > 500) {
+      const fps = (frames * 1000) / elapsed;
+      const sps = (stepsSinceStats * 1000) / elapsed;
+      statsEl.textContent =
+        `FPS          ${fps.toFixed(1)}\n` +
+        `Bodies       ${n.toLocaleString()}\n` +
+        `Threads      ${view.slices?.length ?? 0}\n` +
+        `Steps/s      ${sps.toFixed(0)}\n` +
+        `Step time    ${stepMs.toFixed(2)} ms (wall clock)\n` +
+        `  tree       ${buildMs.toFixed(2)} ms (slowest worker)\n` +
+        `  forces     ${forceMs.toFixed(2)} ms (slowest worker)\n` +
+        `Per body     ${interactionsPerBody.toFixed(0)} interactions\n` +
+        `Variant      ${tuner.status}\n` +
+        `Sim time     ${simTime.toFixed(2)}`;
+      frames = 0;
+      stepsSinceStats = 0;
+      lastStats = now;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+init().catch((e) => {
+  console.error(e);
+  fail(String(e));
+});

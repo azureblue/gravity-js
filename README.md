@@ -6,12 +6,13 @@ All-pairs O(N²) gravity in a WebGPU compute shader, rendered with WebGPU. No bu
 
 Needs a WebGPU browser (Chrome/Edge 113+, recent Firefox/Safari). ES modules need a server, so opening the file directly won't work.
 
-Five pages:
+Six pages:
 - `index.html`: all-pairs O(N²) (exact; heavy-only mode for huge N).
 - `bh.html`: Barnes–Hut O(N log N), fully on the GPU (no CPU tree build).
 - `pm.html`: particle-mesh O(N + G² log G): FFT Poisson solver; millions of bodies, forces smoothed below ~2 cells.
 - `treepm.html`: TreePM: particle-mesh for long range + Barnes–Hut tree for short range (GADGET-style).
 - `cpu.html`: all-pairs on the CPU: C++ compiled to WebAssembly SIMD, one Web Worker per core (WebGPU only draws).
+- `cpu-bh.html`: Barnes–Hut on the CPU, same setup.
 
 ## Barnes–Hut (`bh.html`)
 
@@ -104,6 +105,27 @@ cross-origin isolation headers). Stepping and drawing are decoupled, so drawing 
 i7-7700 (4 cores / 8 threads), 8K bodies: 0.91 G interactions/s on 1 thread, 2.86 on 4, 3.51 on 8,
 vs ~8 G/s for the GPU all-pairs kernel on its HD 630.
 
+## CPU Barnes–Hut (`cpu-bh.html`)
+
+`src/cpu/bh.cpp` (same freestanding wasm build; `make -C src/cpu`), designed for CPUs rather than ported
+from the GPU version:
+
+- `build()`: bounds → 32-bit Morton keys → LSD radix sort (4 × 8 bits) → quadtree built top-down on the
+  sorted key ranges (single-child chains skipped, leaves of ≤ `leaf` bodies), nodes in depth-first order
+  with a skip pointer for stackless walks. Every worker builds the whole tree (no shared memory).
+- `forces()`: the worker's range of sorted bodies, in groups of `group` nearby bodies; one walk per group
+  (opening test against the group's box) fills an interaction list (64 KiB, stays in cache), evaluated
+  with the all-pairs SIMD kernel (`simd.hpp`). Workers return accelerations; the main thread integrates.
+- leaf and group sizes are autotuned from the workers' timings.
+
+Against exact forces (5K clustered bodies): rms error 0.29% at θ = 0.6, 0.49% at θ = 0.8, 0.66% at θ = 1.0,
+about half of the GPU per-body walk at the same θ (the group test is conservative).
+
+i7-7700, 65K bodies, θ = 0.8 (tree / forces / wall clock per step): 1 thread 3.0 / 30.6 / 36.7 ms,
+4 threads 4.4 / 12.2 / 20.1 ms, 8 threads 6.6 / 7.8 / 19.5 ms. The ~5 ms not in tree or forces is copying
+positions to the workers, messaging and integration (shared memory would remove most of it). For
+comparison, the GPU page on the HD 630 takes ~12–16 ms (θ = 0.8, ~0.9% error).
+
 ## Portability and autotuning
 
 Nothing is tuned for one GPU. Kernel variants whose relative speed depends on the hardware are measured
@@ -144,7 +166,7 @@ compute vs. render, using timestamp queries.
 - `src/bh/`: Barnes–Hut simulation, kernels and page script (reuses the renderer, camera, presets, timer).
 - `src/pm/`: particle-mesh simulation, kernels and page script (same reuse).
 - `src/treepm/`: TreePM short-range kernel, simulation (composes `src/bh` and `src/pm`) and page script.
-- `src/cpu/`: C++ kernel + Makefile, Web Worker, page script.
+- `src/cpu/`: C++ kernels (`nbody.cpp`, `bh.cpp`, shared `simd.hpp`) + Makefile, Web Workers, page scripts.
 - `src/main.js`: UI, input, main loop.
 
 ## Ready for 3D
