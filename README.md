@@ -6,9 +6,10 @@ All-pairs O(N²) gravity in a WebGPU compute shader, rendered with WebGPU. No bu
 
 Needs a WebGPU browser (Chrome/Edge 113+, recent Firefox/Safari). ES modules need a server, so opening the file directly won't work.
 
-Two pages:
+Three pages:
 - `index.html`: all-pairs O(N²) (exact; heavy-only mode for huge N).
 - `bh.html`: Barnes–Hut O(N log N), fully on the GPU (no CPU tree build).
+- `pm.html`: particle-mesh O(N + G² log G): FFT Poisson solver; millions of bodies, forces smoothed below ~2 cells.
 
 ## Barnes–Hut (`bh.html`)
 
@@ -37,6 +38,28 @@ Measured against exact forces (5000 clustered bodies): mean error 0.38% at θ = 
 Over 600 steps of a galaxy collision, the core trajectories match the all-pairs run within ~0.02 units.
 Barnes–Hut forces aren't pairwise-symmetric, so total momentum drifts slightly (expected).
 
+## Particle-mesh (`pm.html`)
+
+`src/pm/shaders.js`, per step:
+
+1. **deposit**: cloud-in-cell mass assignment with fixed-point `u32` atomics (WGSL has no float atomics)
+2. **FFT solve** on a 2G × 2G zero-padded grid (isolated boundaries, no periodic images):
+   row FFTs → tiled transpose → per column: forward FFT × FFT(Green) → inverse FFT → transpose back → inverse
+   row FFTs. Each line is one workgroup in shared memory, radix-2² (two stages per barrier). The Green's
+   function (softened −1/r) is transformed once and is x/y symmetric, so it never needs transposing.
+3. **gradient**: force grid = −∇φ, 4-point central differences
+4. **integrate**: CIC interpolation (same weights as deposit), kick + drift
+
+Heavy bodies (cores/star/planets, stored first) stay off the grid: on a grid a point mass pushes itself
+depending on its position in the cell. Everyone gets their pull by direct summation (N × heavy).
+Bodies outside the grid feel the grid's mass as a point at the box center.
+
+Against direct summation (20K bodies, softening 0.02): rms force error 0.85% at G = 512 (no heavy body),
+0.03% when a dominant central mass is handled exactly. Net force / total force ≈ 10⁻⁵–10⁻³.
+
+Intel HD 630, G = 512: 262K bodies ≈ 9.5 ms/step (60 FPS); 1M bodies ≈ 18 ms/step (~35 FPS), where
+the atomic mass deposit (≈ 10 ms) is the bottleneck.
+
 ## Performance
 
 The stats panel shows the GPU name (warns if it's a software adapter) and per-frame GPU time for
@@ -58,6 +81,7 @@ compute vs. render, using timestamp queries.
 - `src/presets.js`: initial conditions (G = 1).
 - `src/timer.js`: GPU timestamp-query timing.
 - `src/bh/`: Barnes–Hut simulation, kernels and page script (reuses the renderer, camera, presets, timer).
+- `src/pm/`: particle-mesh simulation, kernels and page script (same reuse).
 - `src/main.js`: UI, input, main loop.
 
 ## Ready for 3D
