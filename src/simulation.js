@@ -1,4 +1,5 @@
 import { loadWGSL, withConsts } from './wgsl.js';
+import { grownCapacity, copyBodies, appendBodies, makeScratch } from './append.js';
 
 // Owns the body buffers and the gravity compute pipeline.
 // Positions are ping-ponged (every invocation reads all positions, so we can't
@@ -66,20 +67,23 @@ export class Simulation {
   // positions/velocities: Float32Array of length 4 * count.
   // heavy: how many leading bodies act as sources in "heavy only" mode.
   load(positions, velocities, heavy = 0) {
-    const device = this.device;
     this.destroyBuffers();
-
     this.count = positions.length / 4;
     this.heavy = heavy;
-    const size = positions.byteLength;
-    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+    this.allocate(grownCapacity(this.count));
+    this.device.queue.writeBuffer(this.posBuffers[0], 0, positions);
+    this.device.queue.writeBuffer(this.velBuffer, 0, velocities);
+    this.time = 0;
+  }
 
+  // Buffers for `capacity` bodies; the state starts in posBuffers[0].
+  allocate(capacity) {
+    const device = this.device;
+    this.capacity = capacity;
+    const size = 16 * capacity;
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.posBuffers = [0, 1].map((k) => device.createBuffer({ label: `pos${k}`, size, usage }));
     this.velBuffer = device.createBuffer({ label: 'vel', size, usage });
-    device.queue.writeBuffer(this.posBuffers[0], 0, positions);
-    device.queue.writeBuffer(this.posBuffers[1], 0, positions);
-    device.queue.writeBuffer(this.velBuffer, 0, velocities);
-
     this.bindGroups = [0, 1].map((k) =>
       device.createBindGroup({
         layout: this.bindGroupLayout,
@@ -92,7 +96,32 @@ export class Simulation {
       }),
     );
     this.current = 0;
-    this.time = 0;
+    this.version = (this.version ?? 0) + 1; // renderer must rebind
+  }
+
+  // Adds bodies while running. Heavy ones (isHeavy(mass)) are kept among the
+  // first `heavy` bodies so "heavy only" mode sees them as sources.
+  append(pos, vel, isHeavy) {
+    const k = pos.length / 4;
+    if (this.count + k > this.capacity) {
+      const old = { pos: this.posBuffers, vel: this.velBuffer, current: this.current };
+      this.allocate(grownCapacity(this.count + k, this.capacity));
+      copyBodies(this.device, [[old.pos[old.current], this.posBuffers[0]], [old.vel, this.velBuffer]], this.count);
+      old.pos.forEach((b) => b.destroy());
+      old.vel.destroy();
+    }
+    this.scratch ??= makeScratch(this.device);
+    this.heavy = appendBodies(this.device, {
+      posBuffers: [this.posBuffers[this.current]],
+      velBuffer: this.velBuffer,
+      count: this.count,
+      heavy: this.heavy,
+      pos,
+      vel,
+      isHeavy,
+      scratch: this.scratch,
+    });
+    this.count += k;
   }
 
   get positionBuffer() {

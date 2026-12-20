@@ -200,3 +200,12 @@ export function generatePreset(key, n, seed = 1, opts = { heavyOnly: false }) {
   const gauss = makeGauss(rand);
   return PRESETS[key].generate(n, rand, gauss, opts);
 }
+
+// A single galaxy as new bodies (for the galaxy tool): core first, then the disk.
+export function makeGalaxy({ count, x, y, vx = 0, vy = 0, R = 0.5, Mcore = 0.5, Mdisk = 0.1, spin = 1, eps = 0.02, seed = (Math.random() * 2 ** 31) | 0 }) {
+  const rand = mulberry32(seed);
+  const gauss = makeGauss(rand);
+  const b = new Bodies(count);
+  addGalaxy(b, count, rand, gauss, { x, y, vx, vy, R, Mcore, Mdisk, spin, eps });
+  return { pos: b.pos, vel: b.vel };
+}

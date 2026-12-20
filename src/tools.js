@@ -1,0 +1,390 @@
+// Interactive tools shared by every page: navigation (pan/zoom) and adding
+// bodies while the simulation runs.
+//
+//   Navigate  left-drag pans (right/middle-drag pans in every tool, wheel zooms)
+//   Body      press to place, drag to set the velocity vector, release to add
+//   Brush     paint many light bodies while dragging (still, thrown along the
+//             stroke, or swirling around the brush)
+//   Galaxy    stamp a small galaxy (heavy core + disk); drag sets its velocity
+//
+// The page supplies onAdd(pos, vel): Float32Arrays of (x, y, z, m) and
+// (vx, vy, vz, w), 4 floats per new body. An overlay canvas shows previews.
+import { makeGalaxy } from './presets.js';
+
+const TOOLS = [
+  { id: 'navigate', name: 'Navigate', key: '1' },
+  { id: 'body', name: 'Body', key: '2' },
+  { id: 'brush', name: 'Brush', key: '3' },
+  { id: 'galaxy', name: 'Galaxy', key: '4' },
+];
+
+// Parameters per tool. log: the slider moves the exponent (value = 10^slider).
+const PARAMS = {
+  body: [
+    { id: 'mass', label: 'Mass', log: true, min: -6, max: 1, step: 0.05, value: -1 },
+    { id: 'velScale', label: 'Velocity ×', min: 0, max: 4, step: 0.05, value: 1, title: 'Speed per world unit of drag' },
+  ],
+  brush: [
+    { id: 'radius', label: 'Radius', log: true, min: -2.5, max: 0, step: 0.05, value: -1 },
+    { id: 'rate', label: 'Bodies/s', log: true, min: 0.5, max: 4.3, step: 0.05, value: 2.7 },
+    { id: 'mass', label: 'Mass each', log: true, min: -8, max: -2, step: 0.05, value: -5 },
+    { id: 'mode', label: 'Velocity', options: [['still', 'Still'], ['stroke', 'Along stroke'], ['swirl', 'Swirl']], value: 'stroke' },
+    { id: 'amount', label: 'Amount', min: 0, max: 4, step: 0.05, value: 1, title: 'Stroke: × mouse speed. Swirl: tangential speed at the brush edge.' },
+    { id: 'jitter', label: 'Jitter', min: 0, max: 0.5, step: 0.01, value: 0.02, title: 'Random velocity added to every body' },
+  ],
+  galaxy: [
+    { id: 'count', label: 'Bodies', log: true, min: 2, max: 4.5, step: 0.05, value: 3.3, int: true },
+    { id: 'radius', label: 'Radius', log: true, min: -1.5, max: 0.5, step: 0.05, value: -0.4 },
+    { id: 'coreMass', label: 'Core mass', log: true, min: -3, max: 1, step: 0.05, value: -0.4 },
+    { id: 'diskMass', label: 'Disk mass', log: true, min: -4, max: 0.5, step: 0.05, value: -1 },
+    { id: 'spin', label: 'Spin', options: [['1', 'Counter-clockwise'], ['-1', 'Clockwise']], value: '1' },
+    { id: 'velScale', label: 'Velocity ×', min: 0, max: 4, step: 0.05, value: 1 },
+  ],
+};
+
+const CSS = `
+#tools { position: fixed; top: 10px; right: 10px; width: 230px; padding: 10px 12px;
+  background: rgba(18, 20, 28, 0.82); border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 8px; backdrop-filter: blur(6px); user-select: none; color: #ddd;
+  font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+#tools.hidden { display: none; }
+#tools .toolbar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 6px; }
+#tools .toolbar button { background: #262a36; color: #eee; border: 1px solid #3a3f4e; border-radius: 4px;
+  padding: 4px 0; font: inherit; cursor: pointer; }
+#tools .toolbar button.on { background: #3d5a99; border-color: #6d8fd6; }
+#tools .trow { display: grid; grid-template-columns: 74px 1fr 54px; align-items: center; gap: 6px; margin: 5px 0; }
+#tools .trow.two { grid-template-columns: 74px 1fr; }
+#tools .trow output { text-align: right; font-variant-numeric: tabular-nums; color: #aab; }
+#tools input[type=range] { width: 100%; accent-color: #8ab4ff; }
+#tools select { background: #262a36; color: #eee; border: 1px solid #3a3f4e; border-radius: 4px; padding: 2px 4px; font: inherit; min-width: 0; width: 100%; }
+#tools .hint { color: #778; margin-top: 6px; }
+#overlay { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
+`;
+
+const HINTS = {
+  navigate: 'Drag: pan · Wheel: zoom',
+  body: 'Press to place, drag to aim, release to add. Right-drag: pan',
+  brush: 'Drag to paint bodies. Right-drag: pan',
+  galaxy: 'Press to place, drag to aim, release to add. Right-drag: pan',
+};
+
+function fmt(v) {
+  if (v === 0) return '0';
+  const a = Math.abs(v);
+  if (a >= 1000) return v.toFixed(0);
+  if (a >= 1) return v.toPrecision(3).replace(/\.?0+$/, '');
+  return v.toExponential(1).replace('e-', 'e−');
+}
+
+export class Toolset {
+  // canvas: the WebGPU canvas; camera: Camera2D;
+  // onAdd(pos, vel): add bodies; onViewChange(): the camera moved (e.g. clear trails);
+  // softening(): current softening (galaxy disks are set up with it).
+  constructor({ canvas, camera, onAdd, onViewChange = () => {}, softening = () => 0.02 }) {
+    this.canvas = canvas;
+    this.camera = camera;
+    this.onAdd = onAdd;
+    this.onViewChange = onViewChange;
+    this.softening = softening;
+    this.tool = 'navigate';
+    this.values = {};
+    for (const [tool, params] of Object.entries(PARAMS)) {
+      this.values[tool] = Object.fromEntries(params.map((p) => [p.id, p.value]));
+    }
+    this.pointer = null; // { x, y } CSS px of the last pointer position
+    this.action = null; // current drag: { kind, ... }
+    this.brushCarry = 0;
+    this.strokeVel = [0, 0];
+
+    const style = document.createElement('style');
+    style.textContent = CSS;
+    document.head.appendChild(style);
+    this.overlay = document.createElement('canvas');
+    this.overlay.id = 'overlay';
+    document.body.appendChild(this.overlay);
+    this.ctx = this.overlay.getContext('2d');
+    this.buildPanel();
+    this.bindInput();
+    this.lastTime = performance.now();
+    requestAnimationFrame((t) => this.tick(t));
+  }
+
+  // ---------- panel ----------
+  buildPanel() {
+    const panel = (this.panel = document.createElement('div'));
+    panel.id = 'tools';
+    const bar = document.createElement('div');
+    bar.className = 'toolbar';
+    this.buttons = {};
+    for (const t of TOOLS) {
+      const b = document.createElement('button');
+      b.textContent = t.name;
+      b.title = `${t.name} (${t.key})`;
+      b.addEventListener('click', () => this.select(t.id));
+      bar.appendChild(b);
+      this.buttons[t.id] = b;
+    }
+    panel.appendChild(bar);
+    this.paramBox = document.createElement('div');
+    panel.appendChild(this.paramBox);
+    this.hint = document.createElement('div');
+    this.hint.className = 'hint';
+    panel.appendChild(this.hint);
+    document.body.appendChild(panel);
+    this.select('navigate');
+  }
+
+  select(tool) {
+    this.tool = tool;
+    this.action = null;
+    for (const [id, b] of Object.entries(this.buttons)) b.classList.toggle('on', id === tool);
+    this.canvas.style.cursor = tool === 'navigate' ? 'grab' : 'crosshair';
+    this.hint.textContent = HINTS[tool];
+    this.paramBox.replaceChildren();
+    for (const p of PARAMS[tool] ?? []) this.paramBox.appendChild(this.paramRow(tool, p));
+  }
+
+  paramRow(tool, p) {
+    const row = document.createElement('div');
+    const label = document.createElement('label');
+    label.textContent = p.label;
+    if (p.title) label.title = p.title;
+    if (p.options) {
+      row.className = 'trow two';
+      const sel = document.createElement('select');
+      for (const [v, text] of p.options) sel.add(new Option(text, v, false, v === this.values[tool][p.id]));
+      sel.addEventListener('change', () => (this.values[tool][p.id] = sel.value));
+      row.append(label, sel);
+      return row;
+    }
+    row.className = 'trow';
+    const input = Object.assign(document.createElement('input'), { type: 'range', min: p.min, max: p.max, step: p.step });
+    input.value = this.values[tool][p.id];
+    const out = document.createElement('output');
+    const show = () => (out.textContent = fmt(this.param(tool, p.id)));
+    input.addEventListener('input', () => {
+      this.values[tool][p.id] = parseFloat(input.value);
+      show();
+    });
+    show();
+    row.append(label, input, out);
+    return row;
+  }
+
+  // Parameter value with log scale applied.
+  param(tool, id) {
+    const p = PARAMS[tool].find((q) => q.id === id);
+    const v = this.values[tool][id];
+    if (p.options) return v;
+    const value = p.log ? 10 ** v : v;
+    return p.int ? Math.round(value) : value;
+  }
+
+  toggleHidden() {
+    this.panel.classList.toggle('hidden');
+  }
+
+  // ---------- input ----------
+  world(e) {
+    const r = this.canvas.getBoundingClientRect();
+    return this.camera.screenToWorld(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+  }
+
+  bindInput() {
+    const c = this.canvas;
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    c.addEventListener('pointerdown', (e) => {
+      try {
+        c.setPointerCapture(e.pointerId);
+      } catch {
+        // some synthetic/pen pointers can't be captured; dragging still works inside the canvas
+      }
+      this.pointer = { x: e.clientX, y: e.clientY };
+      const [wx, wy] = this.world(e);
+      if (e.button !== 0 || this.tool === 'navigate') {
+        this.action = { kind: 'pan', x: e.clientX, y: e.clientY };
+        c.classList.add('dragging');
+      } else if (this.tool === 'brush') {
+        this.action = { kind: 'brush', last: [wx, wy], lastTime: performance.now() };
+        this.strokeVel = [0, 0];
+        this.brushCarry = 0;
+      } else {
+        this.action = { kind: this.tool, start: [wx, wy], end: [wx, wy] };
+      }
+    });
+    c.addEventListener('pointermove', (e) => {
+      this.pointer = { x: e.clientX, y: e.clientY };
+      const a = this.action;
+      if (!a) return;
+      if (a.kind === 'pan') {
+        this.camera.pan(e.clientX - a.x, e.clientY - a.y, c.clientWidth, c.clientHeight);
+        a.x = e.clientX;
+        a.y = e.clientY;
+        this.onViewChange();
+      } else if (a.kind === 'body' || a.kind === 'galaxy') {
+        a.end = this.world(e);
+      }
+    });
+    const end = (e) => {
+      const a = this.action;
+      this.action = null;
+      c.classList.remove('dragging');
+      if (!a || e.type === 'pointercancel') return;
+      if (a.kind === 'body') this.addBody(a.start, a.end);
+      if (a.kind === 'galaxy') this.addGalaxy(a.start, a.end);
+    };
+    c.addEventListener('pointerup', end);
+    c.addEventListener('pointercancel', end);
+    c.addEventListener('pointerleave', () => !this.action && (this.pointer = null));
+    c.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        const r = c.getBoundingClientRect();
+        const scale = e.deltaMode === 1 ? 33 : 1; // lines -> pixels
+        this.camera.zoomAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, Math.exp(e.deltaY * scale * 0.0015));
+        this.onViewChange();
+      },
+      { passive: false },
+    );
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = TOOLS.find((x) => x.key === e.key);
+      if (t) this.select(t.id);
+      if (e.key === 'Escape') this.select('navigate');
+    });
+  }
+
+  // ---------- adding bodies ----------
+  addBody(start, end) {
+    const k = this.param('body', 'velScale');
+    const pos = new Float32Array([start[0], start[1], 0, this.param('body', 'mass')]);
+    const vel = new Float32Array([(end[0] - start[0]) * k, (end[1] - start[1]) * k, 0, 0]);
+    this.onAdd(pos, vel);
+  }
+
+  addGalaxy(start, end) {
+    const k = this.param('galaxy', 'velScale');
+    const { pos, vel } = makeGalaxy({
+      count: this.param('galaxy', 'count'),
+      x: start[0],
+      y: start[1],
+      vx: (end[0] - start[0]) * k,
+      vy: (end[1] - start[1]) * k,
+      R: this.param('galaxy', 'radius'),
+      Mcore: this.param('galaxy', 'coreMass'),
+      Mdisk: this.param('galaxy', 'diskMass'),
+      spin: Number(this.param('galaxy', 'spin')),
+      eps: this.softening(),
+    });
+    this.onAdd(pos, vel);
+  }
+
+  // Emits rate * dt bodies inside the brush circle.
+  paint(dt) {
+    const a = this.action;
+    const [cx, cy] = this.world({ clientX: this.pointer.x, clientY: this.pointer.y });
+    // Mouse velocity in world units per second, smoothed.
+    const now = performance.now();
+    const span = Math.max((now - a.lastTime) / 1000, 1e-3);
+    const mv = [(cx - a.last[0]) / span, (cy - a.last[1]) / span];
+    this.strokeVel = this.strokeVel.map((v, i) => v + 0.3 * (mv[i] - v));
+    a.last = [cx, cy];
+    a.lastTime = now;
+
+    this.brushCarry += this.param('brush', 'rate') * dt;
+    const count = Math.floor(this.brushCarry);
+    if (count <= 0) return;
+    this.brushCarry -= count;
+    const R = this.param('brush', 'radius');
+    const m = this.param('brush', 'mass');
+    const mode = this.param('brush', 'mode');
+    const amount = this.param('brush', 'amount');
+    const jitter = this.param('brush', 'jitter');
+    const pos = new Float32Array(4 * count);
+    const vel = new Float32Array(4 * count);
+    for (let i = 0; i < count; i++) {
+      const r = R * Math.sqrt(Math.random());
+      const t = Math.random() * 2 * Math.PI;
+      const dx = r * Math.cos(t), dy = r * Math.sin(t);
+      let vx = 0, vy = 0;
+      if (mode === 'stroke') {
+        vx = this.strokeVel[0] * amount;
+        vy = this.strokeVel[1] * amount;
+      } else if (mode === 'swirl') {
+        // Solid-body rotation: `amount` at the edge of the brush.
+        vx = (-dy / R) * amount;
+        vy = (dx / R) * amount;
+      }
+      const g = () => jitter * Math.sqrt(-2 * Math.log(Math.max(Math.random(), 1e-12))) * Math.cos(2 * Math.PI * Math.random());
+      pos.set([cx + dx, cy + dy, 0, m], 4 * i);
+      vel.set([vx + g(), vy + g(), 0, 0], 4 * i);
+    }
+    this.onAdd(pos, vel);
+  }
+
+  // ---------- per frame: brush emission and overlay ----------
+  tick(now) {
+    const dt = Math.min((now - this.lastTime) / 1000, 0.1);
+    this.lastTime = now;
+    if (this.action?.kind === 'brush' && this.pointer) this.paint(dt);
+    this.draw();
+    requestAnimationFrame((t) => this.tick(t));
+  }
+
+  draw() {
+    const o = this.overlay, ctx = this.ctx;
+    const dpr = window.devicePixelRatio || 1;
+    const w = o.clientWidth, h = o.clientHeight;
+    if (o.width !== Math.round(w * dpr) || o.height !== Math.round(h * dpr)) {
+      o.width = Math.round(w * dpr);
+      o.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (this.tool === 'navigate') return;
+    const r = this.canvas.getBoundingClientRect();
+    const toScreen = (p) => this.camera.worldToScreen(p[0], p[1], r.width, r.height);
+    const pxPerWorld = 1 / this.camera.worldPerPixel(r.height);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(138, 180, 255, 0.9)';
+    ctx.fillStyle = 'rgba(138, 180, 255, 0.9)';
+    ctx.font = '12px system-ui, sans-serif';
+
+    const a = this.action;
+    if (this.tool === 'brush') {
+      if (!this.pointer) return;
+      ctx.beginPath();
+      ctx.arc(this.pointer.x - r.left, this.pointer.y - r.top, this.param('brush', 'radius') * pxPerWorld, 0, 2 * Math.PI);
+      ctx.stroke();
+      return;
+    }
+    const center = a ? toScreen(a.start) : this.pointer && [this.pointer.x - r.left, this.pointer.y - r.top];
+    if (!center) return;
+    const radius = this.tool === 'galaxy'
+      ? this.param('galaxy', 'radius') * pxPerWorld
+      : 3 + 2 * Math.cbrt(this.param('body', 'mass') / 1e-4); // a hint of size, not to scale
+    ctx.beginPath();
+    ctx.arc(center[0], center[1], Math.min(radius, 2000), 0, 2 * Math.PI);
+    ctx.stroke();
+    if (a && (a.kind === 'body' || a.kind === 'galaxy')) {
+      const tip = toScreen(a.end);
+      const dx = tip[0] - center[0], dy = tip[1] - center[1];
+      const len = Math.hypot(dx, dy);
+      if (len > 2) {
+        ctx.beginPath();
+        ctx.moveTo(center[0], center[1]);
+        ctx.lineTo(tip[0], tip[1]);
+        const ux = dx / len, uy = dy / len;
+        ctx.moveTo(tip[0], tip[1]);
+        ctx.lineTo(tip[0] - 10 * ux + 5 * uy, tip[1] - 10 * uy - 5 * ux);
+        ctx.moveTo(tip[0], tip[1]);
+        ctx.lineTo(tip[0] - 10 * ux - 5 * uy, tip[1] - 10 * uy + 5 * ux);
+        ctx.stroke();
+        const k = this.param(a.kind, 'velScale');
+        const speed = Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]) * k;
+        ctx.fillText(`v = ${speed.toFixed(2)}`, tip[0] + 8, tip[1] - 8);
+      }
+    }
+  }
+}

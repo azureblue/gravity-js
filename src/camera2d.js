@@ -41,6 +41,19 @@ export class Camera2D {
     return [this.cx + nx * this.halfHeight * aspect, this.cy + ny * this.halfHeight];
   }
 
+  // Inverse of screenToWorld: CSS pixels relative to the canvas, y down.
+  worldToScreen(x, y, w, h) {
+    const aspect = w / h;
+    const nx = (x - this.cx) / (this.halfHeight * aspect);
+    const ny = (y - this.cy) / this.halfHeight;
+    return [((nx + 1) * w) / 2, ((1 - ny) * h) / 2];
+  }
+
+  // World units per CSS pixel.
+  worldPerPixel(h) {
+    return (2 * this.halfHeight) / h;
+  }
+
   // Zoom keeping the world point under the cursor fixed.
   zoomAt(px, py, w, h, factor) {
     const [wx, wy] = this.screenToWorld(px, py, w, h);

@@ -1,4 +1,5 @@
 import { loadWGSL, withConsts } from '../wgsl.js';
+import { grownCapacity, copyBodies, appendBodies, makeScratch } from '../append.js';
 
 const WG = 256; // workgroup size of the 1D kernels (and threads per FFT line)
 
@@ -48,9 +49,10 @@ export class ParticleMeshSimulation {
     const n = positions.length / 4;
     let light = 0;
     for (let i = 4 * heavy + 3; i < positions.length; i += 4) light += positions[i];
+    this.capacity = grownCapacity(n);
     const usage = S | DST | SRC;
-    const pos = this.device.createBuffer({ label: 'pos', size: 16 * n, usage });
-    const vel = this.device.createBuffer({ label: 'vel', size: 16 * n, usage });
+    const pos = this.device.createBuffer({ label: 'pos', size: 16 * this.capacity, usage });
+    const vel = this.device.createBuffer({ label: 'vel', size: 16 * this.capacity, usage });
     this.device.queue.writeBuffer(pos, 0, positions);
     this.device.queue.writeBuffer(vel, 0, velocities);
     this.ownsBodies = true;
@@ -94,8 +96,15 @@ export class ParticleMeshSimulation {
     this.current = 0;
     this.time = 0;
 
+    this.version = (this.version ?? 0) + 1; // renderer must rebind
+    this.bindGroups();
+    this.greenKey = null; // force a Green's function rebuild
+  }
+
+  bindGroups() {
+    const b = this.buffers;
     const bg = (name, res) =>
-      device.createBindGroup({
+      this.device.createBindGroup({
         layout: this.p[name].getBindGroupLayout(0),
         entries: Object.entries(res).map(([k, r]) => ({ binding: Number(k), resource: { buffer: r } })),
       });
@@ -113,8 +122,46 @@ export class ParticleMeshSimulation {
       greenDeconvolve: bg('greenDeconvolve', { 7: b.green }),
       gradient: bg('gradient', { 0: P, 10: b.phi, 11: b.force }),
     };
-    if (vel) this.bg.integrate = bg('integrate', { 0: P, 2: b.vel, 3: b.pos, 12: b.force, 13: b.heavy });
-    this.greenKey = null; // force a Green's function rebuild
+    if (b.vel) this.bg.integrate = bg('integrate', { 0: P, 2: b.vel, 3: b.pos, 12: b.force, 13: b.heavy });
+  }
+
+  // Adds bodies while running (own bodies only). Heavy ones (isHeavy(mass)) stay
+  // among the first `heavy` bodies, which are summed directly instead of gridded.
+  append(pos, vel, isHeavy) {
+    const k = pos.length / 4;
+    const b = this.buffers;
+    if (this.count + k > this.capacity) {
+      this.capacity = grownCapacity(this.count + k, this.capacity);
+      const usage = S | DST | SRC;
+      const np = this.device.createBuffer({ label: 'pos', size: 16 * this.capacity, usage });
+      const nv = this.device.createBuffer({ label: 'vel', size: 16 * this.capacity, usage });
+      copyBodies(this.device, [[b.pos, np], [b.vel, nv]], this.count);
+      b.pos.destroy();
+      b.vel.destroy();
+      b.pos = np;
+      b.vel = nv;
+      this.posBuffers = [np];
+      this.velBuffer = nv;
+      this.version++;
+    }
+    this.scratch ??= makeScratch(this.device);
+    const heavy = appendBodies(this.device, {
+      posBuffers: [b.pos], velBuffer: b.vel, count: this.count, heavy: this.heavy, pos, vel, isHeavy, scratch: this.scratch,
+    });
+    for (let i = 0; i < k; i++) if (!(isHeavy && isHeavy(pos[4 * i + 3]))) this.lightMass += pos[4 * i + 3];
+    if (heavy > this.heavy && 16 * heavy > b.heavy.size) {
+      b.heavy.destroy();
+      b.heavy = this.device.createBuffer({ label: 'heavy', size: 16 * grownCapacity(heavy, 16), usage: S | DST });
+    }
+    this.heavy = heavy;
+    this.count += k;
+    this.bindGroups();
+  }
+
+  // Borrowed bodies (TreePM): the owner appended k bodies of total mass m.
+  attachedGrew(n, addedMass) {
+    this.count = n;
+    this.lightMass += addedMass;
   }
 
   writeParams({ dt, G: gconst, softening }) {

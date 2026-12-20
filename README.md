@@ -14,6 +14,23 @@ Six pages:
 - `cpu.html`: all-pairs on the CPU: C++ compiled to WebAssembly SIMD, one Web Worker per core (WebGPU only draws).
 - `cpu-bh.html`: Barnes–Hut on the CPU, same setup.
 
+## Adding bodies (all pages)
+
+The tool panel (top right, `src/tools.js`) adds bodies while the simulation runs:
+
+- **Navigate** (1): drag pans, wheel zooms. Right/middle-drag pans in every tool.
+- **Body** (2): press to place, drag to set the velocity vector, release to add. Mass from 10⁻⁶ to 10
+  (log slider); bodies above 50× the typical mass are drawn (and, where it matters, treated) as heavy.
+- **Brush** (3): paint light bodies while dragging: radius, rate, mass each, velocity (still, thrown along
+  the stroke, or swirling around the brush), amount and random jitter.
+- **Galaxy** (4): stamp a galaxy (core + exponential disk on circular orbits): bodies, radius, core and
+  disk mass, spin direction; drag sets its velocity.
+
+Simulations keep spare capacity (doubling), so adding is a write at the end of the body buffers
+(`src/append.js`). Solvers that need heavy bodies first (all-pairs "heavy only", particle-mesh direct
+sums) get a new heavy body at index `heavy`; the body there moves to the end. CPU workers get memory for
+the capacity and the current count with every step.
+
 ## Barnes–Hut (`bh.html`)
 
 Every step runs entirely in compute shaders (`src/bh/shaders/*.wgsl`):
@@ -174,6 +191,7 @@ compute vs. render, using timestamp queries.
 - `src/treepm/`: TreePM short-range kernel, simulation (composes `src/bh` and `src/pm`) and page script.
 - `src/cpu/`: C++ kernels (`nbody.cpp`, `bh.cpp`, shared `simd.hpp`) + Makefile, Web Workers, page scripts.
 - `src/main.js`: UI, input, main loop.
+- `src/tools.js`: pan/zoom and the tools for adding bodies; `src/append.js`: growing GPU body buffers.
 
 ## Ready for 3D
 

@@ -9,6 +9,8 @@
 import { Renderer } from '../renderer.js';
 import { Camera2D } from '../camera2d.js';
 import { PRESETS, generatePreset } from '../presets.js';
+import { Toolset } from '../tools.js';
+import { grownCapacity } from '../append.js';
 import { Autotuner } from '../autotune.js';
 
 const $ = (id) => document.getElementById(id);
@@ -112,6 +114,7 @@ async function init() {
   let buildMs = 0;
   let forceMs = 0;
   let interactionsPerBody = 0;
+  let lastThreads = 0;
 
   // Leaf size (bodies per tree leaf) x group size (bodies sharing one walk):
   // the fastest depends on the CPU (caches), so it is measured.
@@ -137,20 +140,62 @@ async function init() {
     });
   }
 
-  // Every worker gets the module and n; slices are ranges of the sorted bodies.
-  async function partition() {
+  // Workers get memory for `capacity` bodies; they are re-initialized only when
+  // n outgrows it. Slices (ranges of the sorted bodies) are computed per step.
+  let capacity = 0;
+  async function initWorkers() {
     const gen = ++generation;
     ready = false;
     inFlight = false;
-    const active = workers.slice(0, Math.max(1, Math.min(workers.length, Math.floor(n / 64))));
-    const per = Math.ceil(n / active.length / 64) * 64; // whole groups per worker
-    view.slices = active.map((w, k) => ({ w, first: k * per, count: Math.max(0, Math.min(per, n - k * per)) }))
-      .filter((s) => s.count > 0);
-    await Promise.all(view.slices.map((s) => request(s.w, { type: 'init', module: wasmModule, n })));
+    capacity = grownCapacity(n, capacity);
+    await Promise.all(workers.map((w) => request(w, { type: 'init', module: wasmModule, capacity })));
     if (gen !== generation) return;
     ready = true;
     stepMs = 0;
     tuner.reset();
+    runStep();
+  }
+
+  function slices() {
+    const active = Math.max(1, Math.min(workers.length, Math.floor(n / 64)));
+    const per = Math.ceil(n / active / 64) * 64; // whole groups per worker
+    const out = [];
+    for (let k = 0; k < active; k++) {
+      const first = k * per, count = Math.min(per, n - first);
+      if (count > 0) out.push({ w: workers[k], first, count });
+    }
+    return out;
+  }
+
+  // Render buffers, grown with headroom like the simulation.
+  let gpuCapacity = 0;
+  function ensureGpuBuffers() {
+    if (n <= gpuCapacity && posBuffer) return;
+    gpuCapacity = grownCapacity(n, gpuCapacity);
+    posBuffer?.destroy();
+    velBuffer?.destroy();
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    posBuffer = device.createBuffer({ size: 16 * gpuCapacity, usage });
+    velBuffer = device.createBuffer({ size: 16 * gpuCapacity, usage });
+    Object.assign(view, { posBuffers: [posBuffer], velBuffer });
+    renderer.bindSimulation(view);
+  }
+
+  // New bodies go at the end: a step in flight only returns old indices.
+  function addBodies(p, v) {
+    const np = new Float32Array(pos.length + p.length);
+    np.set(pos);
+    np.set(p, pos.length);
+    const nv = new Float32Array(vel.length + v.length);
+    nv.set(vel);
+    nv.set(v, vel.length);
+    pos = np;
+    vel = nv;
+    n = pos.length / 4;
+    view.count = n;
+    ensureGpuBuffers();
+    dirty = true;
+    if (n > capacity) initWorkers();
   }
 
   async function reset({ fromPreset = true } = {}) {
@@ -169,15 +214,12 @@ async function init() {
     speedScale = p.speedScale;
     simTime = 0;
 
-    posBuffer?.destroy();
-    velBuffer?.destroy();
-    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    posBuffer = device.createBuffer({ size: 16 * n, usage });
-    velBuffer = device.createBuffer({ size: 16 * n, usage });
-    Object.assign(view, { posBuffers: [posBuffer], velBuffer, count: n });
-    renderer.bindSimulation(view);
+    view.count = n;
+    gpuCapacity = 0; // fresh buffers (and trails) for a new system
+    ensureGpuBuffers();
     dirty = true;
-    await partition();
+    capacity = 0;
+    await initWorkers();
   }
 
   // One step: every worker builds the tree and computes its range; then kick + drift here.
@@ -187,8 +229,10 @@ async function init() {
     const gen = generation;
     const t0 = performance.now();
     const { config, tag } = tuner.next();
-    const base = { type: 'step', pos, theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group };
-    Promise.all(view.slices.map((s) => request(s.w, { ...base, first: s.first, count: s.count }))).then((results) => {
+    const base = { type: 'step', pos, n, theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group };
+    const work = slices();
+    const stepN = n;
+    Promise.all(work.map((s) => request(s.w, { ...base, first: s.first, count: s.count }))).then((results) => {
       if (gen !== generation) return;
       const kick = ui.G * ui.dt, dt = ui.dt;
       let inter = 0, b = 0, f = 0;
@@ -211,7 +255,8 @@ async function init() {
       stepMs = ema(stepMs, ms);
       buildMs = ema(buildMs, b);
       forceMs = ema(forceMs, f);
-      interactionsPerBody = inter / n;
+      interactionsPerBody = inter / stepN;
+      lastThreads = work.length;
       simTime += ui.dt;
       stepsThisFrame++;
       stepsSinceStats++;
@@ -242,7 +287,8 @@ async function init() {
   $('threads').addEventListener('change', (e) => {
     ui.threads = parseInt(e.target.value, 10);
     createWorkers(ui.threads);
-    partition(); // keeps the current state
+    capacity = 0;
+    initWorkers(); // keeps the current state
   });
   $('theta').addEventListener('change', () => tuner.reset()); // changes the work per variant
   $('reset').addEventListener('click', () => reset({ fromPreset: false }));
@@ -257,40 +303,18 @@ async function init() {
       case 'r': reset({ fromPreset: false }); break;
       case 't': setTrails(!ui.trails); break;
       case 'f': camera.set(PRESETS[ui.preset].view); break;
-      case 'h': $('panel').classList.toggle('hidden'); break;
+      case 'h': $('panel').classList.toggle('hidden'); tools.toggleHidden(); break;
     }
   });
 
-  // ---------- Pan / zoom ----------
-  let drag = null;
-  canvas.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY };
-    canvas.setPointerCapture(e.pointerId);
-    canvas.classList.add('dragging');
+  // ---------- Tools: pan/zoom and adding bodies ----------
+  const tools = new Toolset({
+    canvas,
+    camera,
+    onAdd: (pos, vel) => addBodies(pos, vel),
+    onViewChange: () => (renderer.clearNextFrame = true),
+    softening: () => ui.softening,
   });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    camera.pan(e.clientX - drag.x, e.clientY - drag.y, canvas.clientWidth, canvas.clientHeight);
-    drag = { x: e.clientX, y: e.clientY };
-    renderer.clearNextFrame = true;
-  });
-  const endDrag = () => {
-    drag = null;
-    canvas.classList.remove('dragging');
-  };
-  canvas.addEventListener('pointerup', endDrag);
-  canvas.addEventListener('pointercancel', endDrag);
-  canvas.addEventListener(
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      const r = canvas.getBoundingClientRect();
-      const scale = e.deltaMode === 1 ? 33 : 1;
-      camera.zoomAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, Math.exp(e.deltaY * scale * 0.0015));
-      renderer.clearNextFrame = true;
-    },
-    { passive: false },
-  );
 
   // ---------- Main loop ----------
   createWorkers(ui.threads);
@@ -340,7 +364,7 @@ async function init() {
       statsEl.textContent =
         `FPS          ${fps.toFixed(1)}\n` +
         `Bodies       ${n.toLocaleString()}\n` +
-        `Threads      ${view.slices?.length ?? 0}\n` +
+        `Threads      ${lastThreads}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +
         `Step time    ${stepMs.toFixed(2)} ms (wall clock)\n` +
         `  tree       ${buildMs.toFixed(2)} ms (slowest worker)\n` +

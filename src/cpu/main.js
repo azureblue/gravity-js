@@ -11,6 +11,8 @@
 import { Renderer } from '../renderer.js';
 import { Camera2D } from '../camera2d.js';
 import { PRESETS, generatePreset } from '../presets.js';
+import { Toolset } from '../tools.js';
+import { grownCapacity } from '../append.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -109,6 +111,7 @@ async function init() {
   let stepsThisFrame = 0;
   let stepsSinceStats = 0;
   let stepMs = 0;
+  let lastThreads = 0;
 
   // Resolves with the worker's next reply of the expected type. A reply to an
   // older request (e.g. a step still running when the slices change) is ignored.
@@ -129,20 +132,61 @@ async function init() {
     });
   }
 
-  // Give every worker its slice (and the slice's velocities).
-  async function partition() {
+  // Workers get memory for `capacity` bodies; they are re-initialized only when
+  // n outgrows it. Slices are computed per step from the current n.
+  let capacity = 0;
+  async function initWorkers() {
     const gen = ++generation;
     ready = false;
     inFlight = false;
-    const active = workers.slice(0, Math.min(workers.length, n));
-    const per = Math.ceil(n / active.length);
-    view.slices = active.map((w, k) => ({ w, first: k * per, count: Math.max(0, Math.min(per, n - k * per)) }))
-      .filter((s) => s.count > 0);
-    await Promise.all(view.slices.map((s) =>
-      request(s.w, { type: 'init', module: wasmModule, n, first: s.first, count: s.count, vel: vel.slice(4 * s.first, 4 * (s.first + s.count)) })));
+    capacity = grownCapacity(n, capacity);
+    await Promise.all(workers.map((w) => request(w, { type: 'init', module: wasmModule, capacity })));
     if (gen !== generation) return;
     ready = true;
     stepMs = 0;
+    runStep();
+  }
+
+  function slices() {
+    const active = Math.min(workers.length, n);
+    const per = Math.ceil(n / active);
+    const out = [];
+    for (let k = 0; k < active; k++) {
+      const first = k * per, count = Math.min(per, n - first);
+      if (count > 0) out.push({ w: workers[k], first, count });
+    }
+    return out;
+  }
+
+  // Render buffers, grown with headroom like the simulation.
+  let gpuCapacity = 0;
+  function ensureGpuBuffers() {
+    if (n <= gpuCapacity && posBuffer) return;
+    gpuCapacity = grownCapacity(n, gpuCapacity);
+    posBuffer?.destroy();
+    velBuffer?.destroy();
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    posBuffer = device.createBuffer({ size: 16 * gpuCapacity, usage });
+    velBuffer = device.createBuffer({ size: 16 * gpuCapacity, usage });
+    Object.assign(view, { posBuffers: [posBuffer], velBuffer });
+    renderer.bindSimulation(view);
+  }
+
+  // New bodies go at the end: a step in flight only touches the old indices.
+  function addBodies(p, v) {
+    const np = new Float32Array(pos.length + p.length);
+    np.set(pos);
+    np.set(p, pos.length);
+    const nv = new Float32Array(vel.length + v.length);
+    nv.set(vel);
+    nv.set(v, vel.length);
+    pos = np;
+    vel = nv;
+    n = pos.length / 4;
+    view.count = n;
+    ensureGpuBuffers();
+    dirty = true;
+    if (n > capacity) initWorkers();
   }
 
   async function reset({ fromPreset = true } = {}) {
@@ -161,15 +205,12 @@ async function init() {
     speedScale = p.speedScale;
     simTime = 0;
 
-    posBuffer?.destroy();
-    velBuffer?.destroy();
-    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    posBuffer = device.createBuffer({ size: 16 * n, usage });
-    velBuffer = device.createBuffer({ size: 16 * n, usage });
-    Object.assign(view, { posBuffers: [posBuffer], velBuffer, count: n });
-    renderer.bindSimulation(view);
+    view.count = n;
+    gpuCapacity = 0; // fresh buffers (and trails) for a new system
+    ensureGpuBuffers();
     dirty = true;
-    await partition();
+    capacity = 0;
+    await initWorkers();
   }
 
   // One step: every worker computes its slice against all bodies.
@@ -178,22 +219,26 @@ async function init() {
     inFlight = true;
     const gen = generation;
     const t0 = performance.now();
-    const msg = { type: 'step', pos, dt: ui.dt, G: ui.G, eps2: Math.max(ui.softening ** 2, 1e-12) };
-    Promise.all(view.slices.map((s) => request(s.w, msg))).then((results) => {
-      if (gen !== generation) return;
-      for (const r of results) {
-        pos.set(r.pos, 4 * r.first);
-        vel.set(r.vel, 4 * r.first);
-      }
-      const ms = performance.now() - t0;
-      stepMs = stepMs ? stepMs + 0.1 * (ms - stepMs) : ms;
-      simTime += ui.dt;
-      stepsThisFrame++;
-      stepsSinceStats++;
-      dirty = true;
-      inFlight = false;
-      runStep();
-    });
+    const base = { type: 'step', pos, n, dt: ui.dt, G: ui.G, eps2: Math.max(ui.softening ** 2, 1e-12) };
+    const work = slices();
+    Promise.all(work.map((s) =>
+      request(s.w, { ...base, first: s.first, count: s.count, vel: vel.slice(4 * s.first, 4 * (s.first + s.count)) })))
+      .then((results) => {
+        if (gen !== generation) return;
+        for (const r of results) {
+          pos.set(r.pos, 4 * r.first); // `pos` may have grown meanwhile: same indices
+          vel.set(r.vel, 4 * r.first);
+        }
+        const ms = performance.now() - t0;
+        stepMs = stepMs ? stepMs + 0.1 * (ms - stepMs) : ms;
+        lastThreads = work.length;
+        simTime += ui.dt;
+        stepsThisFrame++;
+        stepsSinceStats++;
+        dirty = true;
+        inFlight = false;
+        runStep();
+      });
   }
 
   function setPaused(v) {
@@ -217,7 +262,8 @@ async function init() {
   $('threads').addEventListener('change', (e) => {
     ui.threads = parseInt(e.target.value, 10);
     createWorkers(ui.threads);
-    partition(); // keeps the current state
+    capacity = 0;
+    initWorkers(); // keeps the current state
   });
   $('reset').addEventListener('click', () => reset({ fromPreset: false }));
   $('pause').addEventListener('click', () => setPaused(!ui.paused));
@@ -231,40 +277,18 @@ async function init() {
       case 'r': reset({ fromPreset: false }); break;
       case 't': setTrails(!ui.trails); break;
       case 'f': camera.set(PRESETS[ui.preset].view); break;
-      case 'h': $('panel').classList.toggle('hidden'); break;
+      case 'h': $('panel').classList.toggle('hidden'); tools.toggleHidden(); break;
     }
   });
 
-  // ---------- Pan / zoom ----------
-  let drag = null;
-  canvas.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY };
-    canvas.setPointerCapture(e.pointerId);
-    canvas.classList.add('dragging');
+  // ---------- Tools: pan/zoom and adding bodies ----------
+  const tools = new Toolset({
+    canvas,
+    camera,
+    onAdd: (pos, vel) => addBodies(pos, vel),
+    onViewChange: () => (renderer.clearNextFrame = true),
+    softening: () => ui.softening,
   });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    camera.pan(e.clientX - drag.x, e.clientY - drag.y, canvas.clientWidth, canvas.clientHeight);
-    drag = { x: e.clientX, y: e.clientY };
-    renderer.clearNextFrame = true;
-  });
-  const endDrag = () => {
-    drag = null;
-    canvas.classList.remove('dragging');
-  };
-  canvas.addEventListener('pointerup', endDrag);
-  canvas.addEventListener('pointercancel', endDrag);
-  canvas.addEventListener(
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      const r = canvas.getBoundingClientRect();
-      const scale = e.deltaMode === 1 ? 33 : 1;
-      camera.zoomAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, Math.exp(e.deltaY * scale * 0.0015));
-      renderer.clearNextFrame = true;
-    },
-    { passive: false },
-  );
 
   // ---------- Main loop ----------
   createWorkers(ui.threads);
@@ -315,7 +339,7 @@ async function init() {
       statsEl.textContent =
         `FPS          ${fps.toFixed(1)}\n` +
         `Bodies       ${n.toLocaleString()}\n` +
-        `Threads      ${view.slices?.length ?? 0}\n` +
+        `Threads      ${lastThreads}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +
         `Step time    ${stepMs.toFixed(2)} ms (wall clock)\n` +
         `Interactions ${pairs >= 1e9 ? (pairs / 1e9).toFixed(2) + ' G' : (pairs / 1e6).toFixed(1) + ' M'}/s\n` +

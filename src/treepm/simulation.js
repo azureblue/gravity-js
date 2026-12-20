@@ -78,10 +78,17 @@ export class TreePMSimulation {
     this.rcutFactor = rcutFactor;
     this.box = box;
     this.grid = grid;
-    // The grid deposits the sorted bodies the tree was built over.
-    this.pm.attach(bh.buffers.posB, bh.count, total, { G: grid, box, rs: rsCells * this.h });
     this.rs = -1; // set by updateSplit()
+    this.attachGrid();
+    this.time = 0;
+  }
 
+  // The grid deposits the sorted bodies the tree was built over (posB); the
+  // short-range kernel reads the tree's buffers. Redone when they are reallocated.
+  attachGrid() {
+    const bh = this.bh;
+    const rs = this.rs > 0 ? this.rs : this.rsCells * this.h;
+    this.pm.attach(bh.buffers.posB, bh.count, this.totalMass, { G: this.grid, box: this.box, rs });
     const b = bh.buffers;
     const res = {
       0: bh.paramsBuffer, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA,
@@ -91,8 +98,22 @@ export class TreePMSimulation {
       layout: this.pipeline.getBindGroupLayout(0),
       entries: Object.entries(res).map(([k, r]) => ({ binding: Number(k), resource: { buffer: r } })),
     });
+  }
 
-    this.time = 0;
+  get version() {
+    return this.bh.version;
+  }
+
+  // Adds bodies while running.
+  append(pos, vel) {
+    const before = this.bh.version;
+    this.bh.append(pos, vel);
+    let m = 0;
+    for (let i = 3; i < pos.length; i += 4) m += pos[i];
+    this.totalMass += m;
+    if (this.bh.version !== before) this.attachGrid(); // tree buffers were reallocated
+    else this.pm.attachedGrew(this.bh.count, m);
+    this.rs = -1; // rewrite the split uniform (it holds the total mass)
   }
 
   // Split scale: rsCells cells, but large enough that the spline softening's

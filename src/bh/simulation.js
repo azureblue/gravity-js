@@ -1,5 +1,6 @@
 import { WG, FORCE_WG, RADIX_BITS, RADIX_PASSES, NODE_ATOMIC_STRIDE, SORT_BLOCK, WGSL_CONSTS } from './constants.js';
 import { loadWGSL, withConsts } from '../wgsl.js';
+import { grownCapacity, copyBodies, appendBodies } from '../append.js';
 
 // Kernel name -> shaders/ file.
 const KERNELS = {
@@ -68,11 +69,40 @@ export class BarnesHutSimulation {
   }
 
   load(positions, velocities) {
-    const device = this.device;
     this.destroyBuffers();
-    const n = (this.count = positions.length / 4);
+    const n = positions.length / 4;
+    this.setCount(n);
+    this.allocate(grownCapacity(n));
+    this.device.queue.writeBuffer(this.buffers.posA, 0, positions);
+    this.device.queue.writeBuffer(this.buffers.velA, 0, velocities);
+    this.time = 0;
+  }
+
+  setCount(n) {
+    this.count = n;
     this.numBlocks = Math.ceil(n / WG); // dispatch size of the per-body kernels
     this.sortBlocks = Math.ceil(n / SORT_BLOCK);
+  }
+
+  // Adds bodies while running (at the end of posA/velA; the next step sorts them in).
+  append(pos, vel) {
+    const k = pos.length / 4;
+    if (this.count + k > this.capacity) {
+      const old = this.buffers;
+      this.allocate(grownCapacity(this.count + k, this.capacity));
+      copyBodies(this.device, [[old.posA, this.buffers.posA], [old.velA, this.buffers.velA]], this.count);
+      Object.values(old).forEach((b) => b.destroy());
+    }
+    appendBodies(this.device, { posBuffers: [this.buffers.posA], velBuffer: this.buffers.velA, count: this.count, pos, vel });
+    this.setCount(this.count + k);
+  }
+
+  // All per-body buffers for `capacity` bodies, and their bind groups.
+  allocate(capacity) {
+    const device = this.device;
+    this.capacity = capacity;
+    const n = capacity;
+    const sortBlocks = Math.ceil(n / SORT_BLOCK);
     const internal = Math.max(n - 1, 1);
     const buf = (label, size, usage = S) => device.createBuffer({ label, size: Math.max(size, 16), usage });
 
@@ -86,7 +116,7 @@ export class BarnesHutSimulation {
       keysB: buf('keysB', 4 * n),
       valsB: buf('valsB', 4 * n),
       rank: buf('rank', 4 * n),
-      hist: buf('hist', 4 * 16 * this.sortBlocks),
+      hist: buf('hist', 4 * 16 * sortBlocks),
       ranges: buf('ranges', 8 * internal),
       children: buf('children', 8 * internal),
       parent: buf('parent', 4 * (2 * n - 1)),
@@ -95,14 +125,12 @@ export class BarnesHutSimulation {
       // 2 vec4u per internal node, then leaf escapes (4 per vec4u)
       nodes: buf('nodes', 32 * internal + 16 * Math.ceil(n / 4)),
     });
-    device.queue.writeBuffer(b.posA, 0, positions);
-    device.queue.writeBuffer(b.velA, 0, velocities);
+    this.version = (this.version ?? 0) + 1; // renderer (and TreePM) must rebind
 
     // Renderer interface.
     this.posBuffers = [b.posA];
     this.velBuffer = b.velA;
     this.current = 0;
-    this.time = 0;
 
     const bg = (pipeline, resources) =>
       device.createBindGroup({

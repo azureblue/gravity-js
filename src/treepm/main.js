@@ -6,6 +6,7 @@ import { Camera2D } from '../camera2d.js';
 import { GpuTimer } from '../timer.js';
 import { Autotuner } from '../autotune.js';
 import { PRESETS, generatePreset } from '../presets.js';
+import { Toolset } from '../tools.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -165,40 +166,26 @@ async function init() {
       case 'r': reset({ fromPreset: false }); break;
       case 't': setTrails(!ui.trails); break;
       case 'f': camera.set(PRESETS[ui.preset].view); break;
-      case 'h': $('panel').classList.toggle('hidden'); break;
+      case 'h': $('panel').classList.toggle('hidden'); tools.toggleHidden(); break;
     }
   });
 
-  // ---------- Pan / zoom ----------
-  let drag = null;
-  canvas.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY };
-    canvas.setPointerCapture(e.pointerId);
-    canvas.classList.add('dragging');
+
+  // ---------- Adding bodies (tools) ----------
+  const isHeavy = (m) => m > 50 * massRef;
+  function addBodies(pos, vel) {
+    sim.append(pos, vel);
+  }
+  let boundVersion = -1; // rebind the renderer when the simulation reallocates
+
+  // ---------- Tools: pan/zoom and adding bodies ----------
+  const tools = new Toolset({
+    canvas,
+    camera,
+    onAdd: (pos, vel) => addBodies(pos, vel),
+    onViewChange: () => (renderer.clearNextFrame = true),
+    softening: () => ui.softening,
   });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    camera.pan(e.clientX - drag.x, e.clientY - drag.y, canvas.clientWidth, canvas.clientHeight);
-    drag = { x: e.clientX, y: e.clientY };
-    renderer.clearNextFrame = true;
-  });
-  const endDrag = () => {
-    drag = null;
-    canvas.classList.remove('dragging');
-  };
-  canvas.addEventListener('pointerup', endDrag);
-  canvas.addEventListener('pointercancel', endDrag);
-  canvas.addEventListener(
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      const r = canvas.getBoundingClientRect();
-      const scale = e.deltaMode === 1 ? 33 : 1;
-      camera.zoomAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, Math.exp(e.deltaY * scale * 0.0015));
-      renderer.clearNextFrame = true;
-    },
-    { passive: false },
-  );
 
   // ---------- Main loop ----------
   // Cost of one step = tree + force of the first step in the frame (GPU-timed).
@@ -228,6 +215,10 @@ async function init() {
     }
     renderer.resize(w, h);
     camera.update(w / h);
+    if (sim.version !== boundVersion) {
+      renderer.bindSimulation(sim);
+      boundVersion = sim.version;
+    }
 
     const encoder = device.createCommandEncoder();
     const steps = ui.paused ? 0 : stepsThisFrame();
