@@ -1,8 +1,14 @@
 # N-body gravity (WebGPU)
 
-All-pairs O(N²) gravity in a WebGPU compute shader, rendered with WebGPU. No build step.
+Gravity simulations on the GPU (WebGPU compute shaders) and on the CPU (C++ → WebAssembly SIMD), all
+rendered with WebGPU. No build step for the pages (the `.wasm` files are checked in).
 
-    python3 -m http.server 8000     # then open http://localhost:8000
+    python3 serve.py 8000      # then open http://localhost:8000
+
+`serve.py` sends the cross-origin isolation headers that SharedArrayBuffer needs (the CPU Barnes–Hut
+page then shares one memory between its workers) and disables caching, so edited modules and shaders
+are always reloaded. A plain `python3 -m http.server` also works; the CPU Barnes–Hut page then copies
+positions to its workers instead.
 
 Needs a WebGPU browser (Chrome/Edge 113+, recent Firefox/Safari). ES modules need a server, so opening the file directly won't work.
 
@@ -136,6 +142,17 @@ from the GPU version:
   with the all-pairs SIMD kernel (`simd.hpp`). Workers return accelerations; the main thread integrates.
 - leaf and group sizes are autotuned from the workers' timings.
 
+Two ways to run the workers:
+- **Shared memory** (cross-origin isolated, e.g. `serve.py`): `bh_shared.wasm` (`-matomics -mbulk-memory`,
+  `--shared-memory`) on one `WebAssembly.Memory` shared by all workers (`bh_shared.js`). Worker 0 builds
+  the tree once and releases the others through an `Atomics` barrier; each worker computes its bodies and
+  integrates them in place (forces read only the sorted copies, so this is race-free). Per-thread state
+  (interaction list, group accumulators) lives in a context passed by pointer, and every worker sets its
+  own `__stack_pointer` (all instances would otherwise share one stack). Nothing is copied; the main
+  thread draws straight from the shared memory. Verified bit-identical to the single-threaded build.
+- **Copying** (no isolation): every worker gets its own memory and a copy of the positions each step,
+  and builds the whole tree itself.
+
 Against exact forces (5K clustered bodies): rms error 0.29% at θ = 0.6, 0.49% at θ = 0.8, 0.66% at θ = 1.0,
 about half of the GPU per-body walk at the same θ (the group test is conservative).
 
@@ -145,9 +162,9 @@ into the interaction list, and the evaluation kernel. The tree walk itself is sc
 walk record helped a little, a branch-free version did not.
 
 Single thread, 65K bodies, θ = 0.8: tree ~2.5 ms; forces ~25–28 ms, of which ~7–10 ms is the walk.
-With 8 threads (i7-7700): ~18 ms per step wall clock (tree 5.5, forces 8.3; the rest is copying positions
-to the workers, messaging and integration, which shared memory would remove). For comparison, the GPU
-page on the HD 630 takes ~12–16 ms (θ = 0.8, ~0.9% error vs ~0.5% here).
+With 8 threads (i7-7700), per step wall clock: copying ~18 ms (tree 5.5 built by every worker, forces
+8.3, ~4 ms copies and messaging); shared memory ~11 ms (tree 3.0 built once, forces 7.6). For comparison,
+the GPU page on the HD 630 takes ~12–16 ms (θ = 0.8, ~0.9% error vs ~0.5% here).
 
 ## Portability and autotuning
 
@@ -189,7 +206,9 @@ compute vs. render, using timestamp queries.
 - `src/bh/`: Barnes–Hut simulation, kernels and page script (reuses the renderer, camera, presets, timer).
 - `src/pm/`: particle-mesh simulation, kernels and page script (same reuse).
 - `src/treepm/`: TreePM short-range kernel, simulation (composes `src/bh` and `src/pm`) and page script.
-- `src/cpu/`: C++ kernels (`nbody.cpp`, `bh.cpp`, shared `simd.hpp`) + Makefile, Web Workers, page scripts.
+- `src/cpu/`: C++ kernels (`nbody.cpp`, `bh.cpp`, shared `simd.hpp`) + Makefile, Web Workers, page scripts;
+  `bh_shared.js` + `bh_shared_worker.js`: the shared-memory mode.
+- `serve.py`: static server with cross-origin isolation and no caching.
 - `src/main.js`: UI, input, main loop.
 - `src/tools.js`: pan/zoom and the tools for adding bodies; `src/append.js`: growing GPU body buffers.
 

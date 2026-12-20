@@ -1,5 +1,5 @@
 # Same toolchain setup as test-world/src/mesh/cpp: freestanding clang -> wasm32 + SIMD128.
-all: nbody.wasm bh.wasm
+all: nbody.wasm bh.wasm bh_shared.wasm
 
 nbody.wasm: nbody.cpp simd.hpp
 	clang --target=wasm32 \
@@ -30,10 +30,39 @@ bh.wasm: bh.cpp simd.hpp
 	-Wl,--export=workspace_bytes \
 	-Wl,--export=build \
 	-Wl,--export=forces \
+	-Wl,--export=prepare \
+	-Wl,--export=ctx_bytes \
+	-Wl,--export=kick_drift \
 	-Wl,--export=__heap_base \
 	-Wl,--no-entry \
 	-Wl,--strip-all \
 	bh.cpp -o bh.wasm
 
+# Same kernel for one memory shared by all workers (needs cross-origin isolation:
+# serve.py). Each worker sets its own __stack_pointer (stacks would overlap otherwise).
+bh_shared.wasm: bh.cpp simd.hpp
+	clang --target=wasm32 \
+	-O3 -msimd128 -matomics -mbulk-memory \
+	-std=c++20 \
+	-ffreestanding -fno-builtin \
+	-fno-exceptions -fno-rtti \
+	-fno-threadsafe-statics \
+	-fno-stack-protector \
+	-nostdlib -nostdinc++ \
+	-Wl,--import-memory \
+	-Wl,--shared-memory \
+	-Wl,--max-memory=1073741824 \
+	-Wl,--export=workspace_bytes \
+	-Wl,--export=build \
+	-Wl,--export=forces \
+	-Wl,--export=prepare \
+	-Wl,--export=ctx_bytes \
+	-Wl,--export=kick_drift \
+	-Wl,--export=__heap_base \
+	-Wl,--export=__stack_pointer \
+	-Wl,--no-entry \
+	-Wl,--strip-all \
+	bh.cpp -o bh_shared.wasm
+
 clean:
-	rm -f nbody.wasm bh.wasm
+	rm -f nbody.wasm bh.wasm bh_shared.wasm

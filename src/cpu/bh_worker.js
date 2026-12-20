@@ -2,7 +2,7 @@
 // positions (no shared memory; the build is O(n) and runs in parallel in every
 // worker) and computes accelerations for its range of the sorted bodies.
 // Memory is sized for `capacity` bodies at init, so n can grow up to that.
-let inst, mem, posOff, workOff, idxOff, accOff;
+let inst, mem, posOff, workOff, idxOff, accOff, ctxOff;
 
 const align = (x) => (x + 15) & ~15;
 const MIN_PAGES = 16; // the module's imported memory has a linker-set minimum
@@ -16,15 +16,17 @@ onmessage = (e) => {
     workOff = align(posOff + 16 * cap);
     idxOff = align(workOff + probe.exports.workspace_bytes(cap));
     accOff = align(idxOff + 4 * cap);
-    mem = new WebAssembly.Memory({ initial: Math.max(MIN_PAGES, Math.ceil((accOff + 16 * cap) / 65536)) });
+    ctxOff = align(accOff + 16 * cap); // per-thread scratch (interaction list)
+    mem = new WebAssembly.Memory({ initial: Math.max(MIN_PAGES, Math.ceil((ctxOff + probe.exports.ctx_bytes()) / 65536)) });
     inst = new WebAssembly.Instance(m.module, { env: { memory: mem } });
     postMessage({ type: 'ready' });
   } else if (m.type === 'step') {
     new Float32Array(mem.buffer).set(m.pos.subarray(0, 4 * m.n), posOff / 4);
     const t0 = performance.now();
     inst.exports.build(posOff, m.n, workOff, m.leaf);
+    inst.exports.prepare(m.theta);
     const t1 = performance.now();
-    const interactions = inst.exports.forces(m.first, m.count, m.theta, m.eps2, m.group, idxOff, accOff);
+    const interactions = inst.exports.forces(ctxOff, m.first, m.count, m.eps2, m.group, idxOff, accOff);
     const t2 = performance.now();
     const idx = new Uint32Array(mem.buffer, idxOff, m.count).slice();
     const acc = new Float32Array(mem.buffer, accOff, 4 * m.count).slice();

@@ -17,6 +17,11 @@
 //
 // Same opening criterion as the GPU page: a node is one mass if
 //   dist(com, group box) > size / theta + |com - box center|.
+//
+// Threads: the tree (built once by build() + prepare()) is shared; everything a
+// force computation writes lives in a per-thread Ctx passed by pointer, so the
+// same code runs with one memory per worker (bh.wasm, positions copied) or
+// one shared memory for all workers (bh_shared.wasm, see bh_shared.js).
 
 #include "simd.hpp"
 
@@ -43,13 +48,22 @@ static const uint LEAF = 0x80000000u;
 static const uint LIST_CAP = 4096;  // interaction list entries (64 KiB: stays in cache)
 static const uint MAX_GROUP = 64;
 
-// Workspace (set by build(), carved from `work`).
+// Per-thread state of a force computation.
+struct Ctx {
+    float lx[LIST_CAP], ly[LIST_CAP], lz[LIST_CAP], lm[LIST_CAP]; // interaction list
+    float gacc[MAX_GROUP][3];                                    // the group's accelerations
+    uint listLen;
+    uint pad[3];
+};
+
+extern "C" uint ctx_bytes() { return (sizeof(Ctx) + 15u) & ~15u; }
+
+// Tree, shared by all threads (set by build() and prepare(), carved from `work`).
 static uint n_, padded_, nodeCount_, leafSize_;
 static uint *keys_, *keys2_, *idx_, *idx2_;
 static float *sx_, *sy_, *sz_, *sm_; // sorted bodies, x/y/z/m arrays
 static Node* nodes_;
 static Hot* hot_;
-static float *lx_, *ly_, *lz_, *lm_; // interaction list
 
 static inline uint align4(uint v) { return (v + 3u) & ~3u; }
 static inline float fmin_(float a, float b) { return a < b ? a : b; }
@@ -66,8 +80,7 @@ extern "C" uint workspace_bytes(uint n) {
     const unsigned long pad = align4(n);
     const unsigned long bytes = 4 * 4ul * n            // keys, keys2, idx, idx2
                               + 4 * 4ul * pad          // sx, sy, sz, sm
-                              + (sizeof(Node) + sizeof(Hot)) * (2ul * n + 1)
-                              + 4 * 4ul * LIST_CAP + 16 * 16;
+                              + (sizeof(Node) + sizeof(Hot)) * (2ul * n + 1) + 16 * 16;
     return (uint)bytes;
 }
 
@@ -193,10 +206,6 @@ extern "C" uint build(const float* pos, uint n, char* work, uint leafSize) {
     sm_ = (float*)carve(p, 4ul * padded_);
     nodes_ = (Node*)carve(p, sizeof(Node) * (2ul * n + 1));
     hot_ = (Hot*)carve(p, sizeof(Hot) * (2ul * n + 1));
-    lx_ = (float*)carve(p, 4ul * LIST_CAP);
-    ly_ = (float*)carve(p, 4ul * LIST_CAP);
-    lz_ = (float*)carve(p, 4ul * LIST_CAP);
-    lm_ = (float*)carve(p, 4ul * LIST_CAP);
 
     // Bounds (square domain): a body (x, y, z, m) is one vector, so min/max of
     // all components at once. pos is 16-byte aligned.
@@ -261,67 +270,66 @@ extern "C" uint build(const float* pos, uint n, char* work, uint leafSize) {
     return nodeCount_;
 }
 
-// Group state while walking/evaluating.
-static float gacc_[MAX_GROUP][3];
-static uint listLen_;
+// Compact walk records for this theta (once per step, after build()).
+extern "C" void prepare(float theta) {
+    const float invTheta = 1.0f / fmax_(theta, 0.05f);
+    for (uint i = 0; i < nodeCount_; i++) {
+        const Node& nd = nodes_[i];
+        hot_[i] = {nd.cx, nd.cy, nd.cz, nd.m, nd.size * invTheta + nd.off, nd.next | (nd.leaf ? LEAF : 0u), nd.first, nd.count};
+    }
+}
 
 // Evaluates the list for the group's bodies [gfirst, gfirst + gcount) and empties it.
-static void flush(uint gfirst, uint gcount, float eps2) {
-    const uint padded = align4(listLen_);
-    for (uint j = listLen_; j < padded; j++) { lx_[j] = 0; ly_[j] = 0; lz_[j] = 0; lm_[j] = 0; }
+static void flush(Ctx* c, uint gfirst, uint gcount, float eps2) {
+    const uint padded = align4(c->listLen);
+    for (uint j = c->listLen; j < padded; j++) { c->lx[j] = 0; c->ly[j] = 0; c->lz[j] = 0; c->lm[j] = 0; }
     for (uint k = 0; k < gcount; k += 2) {
         const uint i0 = gfirst + k, i1 = (k + 1 < gcount) ? i0 + 1 : i0;
         const float p0[3] = {sx_[i0], sy_[i0], sz_[i0]}, p1[3] = {sx_[i1], sy_[i1], sz_[i1]};
         float a1[3] = {0, 0, 0};
-        float* a1dst = (k + 1 < gcount) ? gacc_[k + 1] : a1; // odd tail: second target is a dummy
-        pull2(lx_, ly_, lz_, lm_, padded, p0, p1, eps2, gacc_[k], a1dst);
+        float* a1dst = (k + 1 < gcount) ? c->gacc[k + 1] : a1; // odd tail: second target is a dummy
+        pull2(c->lx, c->ly, c->lz, c->lm, padded, p0, p1, eps2, c->gacc[k], a1dst);
     }
-    listLen_ = 0;
+    c->listLen = 0;
 }
 
-static inline void push(float x, float y, float z, float m, uint gfirst, uint gcount, float eps2) {
-    if (listLen_ == LIST_CAP) flush(gfirst, gcount, eps2);
-    lx_[listLen_] = x; ly_[listLen_] = y; lz_[listLen_] = z; lm_[listLen_] = m;
-    listLen_++;
+static inline void push(Ctx* c, float x, float y, float z, float m, uint gfirst, uint gcount, float eps2) {
+    if (c->listLen == LIST_CAP) flush(c, gfirst, gcount, eps2);
+    const uint l = c->listLen++;
+    c->lx[l] = x; c->ly[l] = y; c->lz[l] = z; c->lm[l] = m;
 }
 
 // Appends sorted bodies [first, first + count) to the list, 4 at a time.
-static void pushRange(uint first, uint count, uint gfirst, uint gcount, float eps2) {
+static void pushRange(Ctx* c, uint first, uint count, uint gfirst, uint gcount, float eps2) {
     while (count > 0) {
-        if (listLen_ == LIST_CAP) flush(gfirst, gcount, eps2);
-        const uint take = (count < LIST_CAP - listLen_) ? count : LIST_CAP - listLen_;
+        if (c->listLen == LIST_CAP) flush(c, gfirst, gcount, eps2);
+        const uint l = c->listLen;
+        const uint take = (count < LIST_CAP - l) ? count : LIST_CAP - l;
         uint j = 0;
         for (; j + 4 <= take; j += 4) {
-            storeu(lx_ + listLen_ + j, loadu(sx_ + first + j));
-            storeu(ly_ + listLen_ + j, loadu(sy_ + first + j));
-            storeu(lz_ + listLen_ + j, loadu(sz_ + first + j));
-            storeu(lm_ + listLen_ + j, loadu(sm_ + first + j));
+            storeu(c->lx + l + j, loadu(sx_ + first + j));
+            storeu(c->ly + l + j, loadu(sy_ + first + j));
+            storeu(c->lz + l + j, loadu(sz_ + first + j));
+            storeu(c->lm + l + j, loadu(sm_ + first + j));
         }
         for (; j < take; j++) {
-            lx_[listLen_ + j] = sx_[first + j]; ly_[listLen_ + j] = sy_[first + j];
-            lz_[listLen_ + j] = sz_[first + j]; lm_[listLen_ + j] = sm_[first + j];
+            c->lx[l + j] = sx_[first + j]; c->ly[l + j] = sy_[first + j];
+            c->lz[l + j] = sz_[first + j]; c->lm[l + j] = sm_[first + j];
         }
-        listLen_ += take;
+        c->listLen += take;
         first += take;
         count -= take;
     }
 }
 
 // Accelerations (without G) of sorted bodies [first, first + count), in groups
-// of groupSize. Writes outIdx[k] (original index) and outAcc[4k..4k+2].
-// Returns the number of interactions.
-extern "C" double forces(uint first, uint count, float theta, float eps2, uint groupSize,
+// of groupSize, using the tree from build() + prepare(). Writes outIdx[k]
+// (original index) and outAcc[4k..4k+2]. Returns the number of interactions.
+extern "C" double forces(Ctx* c, uint first, uint count, float eps2, uint groupSize,
                          uint* outIdx, float* outAcc) {
     if (groupSize > MAX_GROUP) groupSize = MAX_GROUP;
     if (groupSize < 1) groupSize = 1;
-    const float invTheta = 1.0f / fmax_(theta, 0.05f);
     double interactions = 0;
-
-    // Compact walk records for this theta.
-    for (uint i = 0; i < nodeCount_; i++) {
-        const Node& nd = nodes_[i];
-        hot_[i] = {nd.cx, nd.cy, nd.cz, nd.m, nd.size * invTheta + nd.off, nd.next | (nd.leaf ? LEAF : 0u), nd.first, nd.count};
-    }
 
     for (uint g = first; g < first + count; g += groupSize) {
         const uint gcount = (g + groupSize <= first + count) ? groupSize : first + count - g;
@@ -329,9 +337,9 @@ extern "C" double forces(uint first, uint count, float theta, float eps2, uint g
         for (uint i = g; i < g + gcount; i++) {
             bminx = fmin_(bminx, sx_[i]); bmaxx = fmax_(bmaxx, sx_[i]);
             bminy = fmin_(bminy, sy_[i]); bmaxy = fmax_(bmaxy, sy_[i]);
-            gacc_[i - g][0] = gacc_[i - g][1] = gacc_[i - g][2] = 0;
+            c->gacc[i - g][0] = c->gacc[i - g][1] = c->gacc[i - g][2] = 0;
         }
-        listLen_ = 0;
+        c->listLen = 0;
         uint listed = 0;
 
         // Stackless walk: descend into node + 1, or skip to node.next.
@@ -340,28 +348,41 @@ extern "C" double forces(uint first, uint count, float theta, float eps2, uint g
             const float dx = fmax_(fmax_(bminx - h.cx, h.cx - bmaxx), 0.0f);
             const float dy = fmax_(fmax_(bminy - h.cy, h.cy - bmaxy), 0.0f);
             if (dx * dx + dy * dy > h.crit * h.crit) {
-                push(h.cx, h.cy, h.cz, h.m, g, gcount, eps2); // far from the whole group
+                push(c, h.cx, h.cy, h.cz, h.m, g, gcount, eps2); // far from the whole group
                 listed++;
                 node = h.next & ~LEAF;
             } else if (h.next & LEAF) {
-                pushRange(h.first, h.count, g, gcount, eps2); // opened leaf: its bodies
+                pushRange(c, h.first, h.count, g, gcount, eps2); // opened leaf: its bodies
                 listed += h.count;
                 node = h.next & ~LEAF;
             } else {
                 node++;
             }
         }
-        flush(g, gcount, eps2);
+        flush(c, g, gcount, eps2);
         interactions += (double)listed * gcount;
 
         for (uint i = g; i < g + gcount; i++) {
             const uint k = i - first;
             outIdx[k] = idx_[i];
-            outAcc[4 * k] = gacc_[i - g][0];
-            outAcc[4 * k + 1] = gacc_[i - g][1];
-            outAcc[4 * k + 2] = gacc_[i - g][2];
+            outAcc[4 * k] = c->gacc[i - g][0];
+            outAcc[4 * k + 1] = c->gacc[i - g][1];
+            outAcc[4 * k + 2] = c->gacc[i - g][2];
             outAcc[4 * k + 3] = 0;
         }
     }
     return interactions;
+}
+
+// Kick + drift for the bodies forces() just computed (shared-memory mode: each
+// worker integrates its own bodies in place; forces() only reads sorted copies).
+extern "C" void kick_drift(float* pos, float* vel, const uint* idx, const float* acc, uint count, float kick, float dt) {
+    for (uint k = 0; k < count; k++) {
+        float* p = pos + 4 * idx[k];
+        float* v = vel + 4 * idx[k];
+        for (uint c = 0; c < 3; c++) {
+            v[c] += acc[4 * k + c] * kick;
+            p[c] += v[c] * dt;
+        }
+    }
 }

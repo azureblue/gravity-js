@@ -11,6 +11,7 @@ import { Camera2D } from '../camera2d.js';
 import { PRESETS, generatePreset } from '../presets.js';
 import { Toolset } from '../tools.js';
 import { grownCapacity } from '../append.js';
+import { SharedEngine } from './bh_shared.js';
 import { Autotuner } from '../autotune.js';
 
 const $ = (id) => document.getElementById(id);
@@ -44,6 +45,17 @@ async function init() {
     return;
   }
 
+  // With cross-origin isolation (serve.py) all workers share one memory: the tree
+  // is built once and nothing is copied. Otherwise positions are copied per step.
+  let shared = null;
+  if (SharedEngine.supported()) {
+    try {
+      shared = new SharedEngine(await WebAssembly.compileStreaming(fetch(new URL('./bh_shared.wasm', import.meta.url))));
+    } catch (e) {
+      console.warn('Shared-memory mode unavailable, copying instead:', e);
+    }
+  }
+
   const canvas = $('canvas');
   const context = canvas.getContext('webgpu');
   const format = navigator.gpu.getPreferredCanvasFormat();
@@ -52,7 +64,8 @@ async function init() {
   const camera = new Camera2D();
 
   const cores = navigator.hardwareConcurrency || 4;
-  $('gpu').textContent = `CPU: ${cores} logical cores · WebAssembly SIMD128`;
+  $('gpu').textContent = `CPU: ${cores} logical cores · WebAssembly SIMD128 · ` +
+    (shared ? 'shared memory' : 'copy mode (run serve.py for shared memory)');
 
   // ---------- UI state ----------
   const ui = {
@@ -181,8 +194,25 @@ async function init() {
     renderer.bindSimulation(view);
   }
 
+  // Shared mode: additions wait until no step is running (the memory may grow).
+  let pending = [];
+  async function applyPending() {
+    const batch = pending;
+    pending = [];
+    for (const [p, v] of batch) await shared.add(p, v);
+    n = shared.n;
+    view.count = n;
+    ensureGpuBuffers();
+    dirty = true;
+  }
+
   // New bodies go at the end: a step in flight only returns old indices.
   function addBodies(p, v) {
+    if (shared) {
+      pending.push([p, v]);
+      if (!inFlight) applyPending().then(runStep);
+      return;
+    }
     const np = new Float32Array(pos.length + p.length);
     np.set(pos);
     np.set(p, pos.length);
@@ -218,6 +248,18 @@ async function init() {
     gpuCapacity = 0; // fresh buffers (and trails) for a new system
     ensureGpuBuffers();
     dirty = true;
+    if (shared) {
+      const gen = ++generation;
+      ready = false;
+      inFlight = false;
+      pending = [];
+      await shared.load(pos, vel, ui.threads);
+      if (gen !== generation) return;
+      ready = true;
+      tuner.reset();
+      runStep();
+      return;
+    }
     capacity = 0;
     await initWorkers();
   }
@@ -229,6 +271,19 @@ async function init() {
     const gen = generation;
     const t0 = performance.now();
     const { config, tag } = tuner.next();
+    if (shared) {
+      const stepN = n;
+      shared.step({ theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group, kick: ui.G * ui.dt, dt: ui.dt })
+        .then(async (r) => {
+          if (gen !== generation) return;
+          tuner.record(tag, r.buildMs + r.forceMs);
+          finishStep(t0, r.buildMs, r.forceMs, r.interactions / stepN, r.threads);
+          if (pending.length) await applyPending();
+          inFlight = false;
+          runStep();
+        });
+      return;
+    }
     const base = { type: 'step', pos, n, theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group };
     const work = slices();
     const stepN = n;
@@ -250,20 +305,23 @@ async function init() {
         f = Math.max(f, r.forceMs);
       }
       tuner.record(tag, b + f);
-      const ms = performance.now() - t0;
-      const ema = (old, v) => (old ? old + 0.1 * (v - old) : v);
-      stepMs = ema(stepMs, ms);
-      buildMs = ema(buildMs, b);
-      forceMs = ema(forceMs, f);
-      interactionsPerBody = inter / stepN;
-      lastThreads = work.length;
-      simTime += ui.dt;
-      stepsThisFrame++;
-      stepsSinceStats++;
-      dirty = true;
+      finishStep(t0, b, f, inter / stepN, work.length);
       inFlight = false;
       runStep();
     });
+  }
+
+  function finishStep(t0, b, f, perBody, threads) {
+    const ema = (old, v) => (old ? old + 0.1 * (v - old) : v);
+    stepMs = ema(stepMs, performance.now() - t0);
+    buildMs = ema(buildMs, b);
+    forceMs = ema(forceMs, f);
+    interactionsPerBody = perBody;
+    lastThreads = threads;
+    simTime += ui.dt;
+    stepsThisFrame++;
+    stepsSinceStats++;
+    dirty = true;
   }
 
   function setPaused(v) {
@@ -284,8 +342,19 @@ async function init() {
     ui.count = parseInt(e.target.value, 10);
     reset({ fromPreset: false });
   });
-  $('threads').addEventListener('change', (e) => {
+  $('threads').addEventListener('change', async (e) => {
     ui.threads = parseInt(e.target.value, 10);
+    if (shared) {
+      const gen = ++generation; // drop a step in flight (its workers are replaced)
+      ready = false;
+      inFlight = false;
+      await shared.setThreads(ui.threads);
+      if (gen !== generation) return;
+      ready = true;
+      tuner.reset();
+      runStep();
+      return;
+    }
     createWorkers(ui.threads);
     capacity = 0;
     initWorkers(); // keeps the current state
@@ -317,7 +386,7 @@ async function init() {
   });
 
   // ---------- Main loop ----------
-  createWorkers(ui.threads);
+  if (!shared) createWorkers(ui.threads);
   await reset();
   setTrails(ui.trails);
 
@@ -337,8 +406,10 @@ async function init() {
     camera.update(w / h);
 
     if (dirty) {
-      device.queue.writeBuffer(posBuffer, 0, pos);
-      device.queue.writeBuffer(velBuffer, 0, vel);
+      // Shared mode: straight from the workers' memory (a step may be writing it:
+      // at worst a body is drawn half-updated for one frame).
+      device.queue.writeBuffer(posBuffer, 0, shared ? shared.posView() : pos);
+      device.queue.writeBuffer(velBuffer, 0, shared ? shared.velView() : vel);
       dirty = false;
     }
     const encoder = device.createCommandEncoder();
@@ -364,7 +435,7 @@ async function init() {
       statsEl.textContent =
         `FPS          ${fps.toFixed(1)}\n` +
         `Bodies       ${n.toLocaleString()}\n` +
-        `Threads      ${lastThreads}\n` +
+        `Threads      ${lastThreads}${shared ? ' (shared memory)' : ' (copying)'}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +
         `Step time    ${stepMs.toFixed(2)} ms (wall clock)\n` +
         `  tree       ${buildMs.toFixed(2)} ms (slowest worker)\n` +
