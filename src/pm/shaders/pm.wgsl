@@ -1,4 +1,7 @@
-// WGSL for a 2D particle-mesh (PM) gravity solver with isolated boundaries.
+// 2D particle-mesh (PM) gravity solver with isolated boundaries.
+//
+// Constants from JavaScript (withConsts): G (cells per side), N = 2G (FFT size),
+// LOGN = log2(N), WG (workgroup size).
 //
 // Grid: G x G cells covering the simulation box (cell size h). The FFT grid is
 // N = 2G per axis (zero padding, Hockney & Eastwood), so the convolution with
@@ -27,17 +30,6 @@
 //
 // Each FFT line is done by one workgroup in shared memory (radix-2 DIT), so
 // N <= 2048 (2048 complex f32 = 16 KiB, the default workgroup storage limit).
-
-export const WG = 256;
-
-export function makePmWGSL(G) {
-  const N = 2 * G;
-  const LOGN = Math.log2(N);
-  return /* wgsl */ `
-const G: u32 = ${G}u;
-const N: u32 = ${N}u;
-const LOGN: u32 = ${LOGN}u;
-const WG: u32 = ${WG}u;
 const PI: f32 = 3.14159265358979;
 
 struct Params {
@@ -218,7 +210,7 @@ fn convolveT(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) wi
   fft(t, 1.0);
 
   // Multiply by the transformed Green's function, then bit-reverse for the inverse.
-  var tmp: array<vec2f, ${N / WG}>;
+  var tmp: array<vec2f, (N / WG)>;
   for (var e = t; e < N; e += WG) { tmp[e / WG] = cmul(sbuf[e], greenR[c * N + e]); }
   workgroupBarrier();
   for (var e = t; e < N; e += WG) { sbuf[rev(e)] = tmp[e / WG]; }
@@ -357,6 +349,4 @@ fn integrate(@builtin(global_invocation_id) gid: vec3u) {
   let v = vi.xy + acc * params.dt;
   vel[i] = vec4f(v, vi.z, vi.w);
   posRW[i] = vec4f(p.xy + v * params.dt, p.z, p.w);
-}
-`;
 }

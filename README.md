@@ -15,7 +15,7 @@ Five pages:
 
 ## Barnes–Hut (`bh.html`)
 
-Every step runs entirely in compute shaders (`src/bh/shaders.js`):
+Every step runs entirely in compute shaders (`src/bh/shaders/*.wgsl`):
 
 1. **bounds**: AABB via workgroup reduction + `atomicMax` on order-preserving uint floats
 2. **morton**: 32-bit 2D Morton key per body
@@ -43,7 +43,7 @@ Barnes–Hut forces aren't pairwise-symmetric, so total momentum drifts slightly
 
 ## Particle-mesh (`pm.html`)
 
-`src/pm/shaders.js`, per step:
+`src/pm/shaders/pm.wgsl`, per step:
 
 1. **deposit**: cloud-in-cell mass assignment with fixed-point `u32` atomics (WGSL has no float atomics)
 2. **FFT solve** on a 2G × 2G zero-padded grid (isolated boundaries, no periodic images):
@@ -69,7 +69,7 @@ Gravity is split at scale r_s = max(1.25 cells, 2.8ε / 5), u = r / 2r_s:
 
 - **long range** (`src/pm`, rs > 0): Green's function −erf(u)/r (smooth, unsoftened), divided by the CIC
   window W(k)² in Fourier space (deconvolution; safe because the long-range kernel vanishes near Nyquist)
-- **short range** (`src/treepm/shaders.js`): Barnes–Hut rope walk over the same tree with
+- **short range** (`src/treepm/shaders/short_range.wgsl`): Barnes–Hut rope walk over the same tree with
   a = m d (spline(r) − L(r)), where spline is GADGET-2's cubic-spline softening (exactly Newtonian beyond
   2.8ε, ε = slider value as Plummer-equivalent) and L(r) = (erf u − 2u/√π e^{−u²})/r³ is the grid's part,
   tabulated in r² and copied to shared memory. Nodes whose bodies are all beyond r_cut = 5 r_s are skipped.
@@ -133,7 +133,9 @@ compute vs. render, using timestamp queries.
 
 ## Layout
 
-- `src/shaders.js`: WGSL. Tiled gravity kernel (shared-memory tiles of 256 bodies, symplectic Euler), particle billboards, trail fade, HDR tonemap.
+- `src/shaders/*.wgsl`: all-pairs gravity kernel (shared-memory tiles, symplectic Euler), particle billboards, trail fade, HDR tonemap.
+- `src/wgsl.js`: loads `.wgsl` files: `#include "file.wgsl"` for shared parts, and `withConsts()` prepends values chosen
+  in JavaScript (workgroup sizes, grid size, kernel variant) as WGSL constants.
 - `src/simulation.js`: body buffers (ping-pong positions, in-place velocities), compute dispatch.
 - `src/renderer.js`: additive particles into an `rgba16float` target, then tonemapped to the canvas.
 - `src/camera2d.js`: orthographic pan/zoom camera.

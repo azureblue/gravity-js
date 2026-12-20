@@ -1,7 +1,9 @@
 import { BarnesHutSimulation } from '../bh/simulation.js';
 import { ParticleMeshSimulation } from '../pm/simulation.js';
-import { FORCE_WG } from '../bh/shaders.js';
-import { treePmForceWGSL, TABLE } from './shaders.js';
+import { FORCE_WG, END } from '../bh/constants.js';
+import { loadWGSL, withConsts } from '../wgsl.js';
+
+const TABLE = 1024; // samples of the long-range force factor
 
 const SPLIT_HEADER = 48; // bytes before the table in the Split uniform
 
@@ -32,14 +34,24 @@ export function longFactor(r, rs) {
 // the short-range force, the particle-mesh grid the long-range force.
 // State lives in the tree's posA/velA, exactly like the Barnes–Hut page.
 export class TreePMSimulation {
-  constructor(device) {
+  static async create(device) {
+    const [bh, pm, source] = await Promise.all([
+      BarnesHutSimulation.create(device),
+      ParticleMeshSimulation.create(device),
+      loadWGSL(new URL('./shaders/short_range.wgsl', import.meta.url)),
+    ]);
+    return new TreePMSimulation(device, bh, pm, source);
+  }
+
+  constructor(device, bh, pm, source) {
     this.device = device;
-    this.bh = new BarnesHutSimulation(device);
-    this.pm = new ParticleMeshSimulation(device);
+    this.bh = bh;
+    this.pm = pm;
+    const code = withConsts(source, { TABLE, FORCE_WG, END });
     this.pipeline = device.createComputePipeline({
-      label: 'treepm force',
+      label: 'treepm short range',
       layout: 'auto',
-      compute: { module: device.createShaderModule({ label: 'treepm force', code: treePmForceWGSL }), entryPoint: 'main' },
+      compute: { module: device.createShaderModule({ label: 'treepm short range', code }), entryPoint: 'main' },
     });
     this.splitBuffer = device.createBuffer({ size: SPLIT_HEADER + 4 * TABLE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.splitData = new ArrayBuffer(SPLIT_HEADER + 4 * TABLE);
@@ -84,7 +96,7 @@ export class TreePMSimulation {
   }
 
   // Split scale: rsCells cells, but large enough that the spline softening's
-  // support (2.8 eps) fits inside the cutoff (see shaders.js).
+  // support (2.8 eps) fits inside the cutoff (see shaders/short_range.wgsl).
   updateSplit(softening) {
     const hs = 2.8 * softening;
     const rs = Math.max(this.rsCells * this.h, hs / this.rcutFactor);

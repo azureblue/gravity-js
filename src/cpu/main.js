@@ -47,7 +47,7 @@ async function init() {
   const context = canvas.getContext('webgpu');
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: 'opaque' });
-  const renderer = new Renderer(device, context, format);
+  const renderer = await Renderer.create(device, context, format);
   const camera = new Camera2D();
 
   const cores = navigator.hardwareConcurrency || 4;

@@ -1,4 +1,4 @@
-import { particleWGSL, fadeWGSL, tonemapWGSL } from './shaders.js';
+import { loadWGSL } from './wgsl.js';
 
 const HDR_FORMAT = 'rgba16float';
 
@@ -7,7 +7,13 @@ const HDR_FORMAT = 'rgba16float';
 // Camera-agnostic: it only needs a viewProj matrix and the projection scale,
 // so a 3D perspective camera can drop in later.
 export class Renderer {
-  constructor(device, context, canvasFormat) {
+  static async create(device, context, canvasFormat) {
+    const url = (f) => new URL(`./shaders/${f}`, import.meta.url);
+    const [particles, fade, tonemap] = await Promise.all(['particles.wgsl', 'fade.wgsl', 'tonemap.wgsl'].map((f) => loadWGSL(url(f))));
+    return new Renderer(device, context, canvasFormat, { particles, fade, tonemap });
+  }
+
+  constructor(device, context, canvasFormat, code) {
     this.device = device;
     this.context = context;
     this.canvasFormat = canvasFormat;
@@ -16,7 +22,7 @@ export class Renderer {
       color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
     };
-    const particleModule = device.createShaderModule({ label: 'particles', code: particleWGSL });
+    const particleModule = device.createShaderModule({ label: 'particles', code: code.particles });
     this.particlePipeline = device.createRenderPipeline({
       label: 'particles',
       layout: 'auto',
@@ -29,7 +35,7 @@ export class Renderer {
       primitive: { topology: 'triangle-strip' },
     });
 
-    const fadeModule = device.createShaderModule({ label: 'fade', code: fadeWGSL });
+    const fadeModule = device.createShaderModule({ label: 'fade', code: code.fade });
     const fadeBlend = {
       color: { srcFactor: 'zero', dstFactor: 'constant', operation: 'add' },
       alpha: { srcFactor: 'zero', dstFactor: 'constant', operation: 'add' },
@@ -45,7 +51,7 @@ export class Renderer {
       },
     });
 
-    const tonemapModule = device.createShaderModule({ label: 'tonemap', code: tonemapWGSL });
+    const tonemapModule = device.createShaderModule({ label: 'tonemap', code: code.tonemap });
     this.tonemapPipeline = device.createRenderPipeline({
       label: 'tonemap',
       layout: 'auto',

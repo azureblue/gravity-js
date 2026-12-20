@@ -1,4 +1,6 @@
-import { WG, makePmWGSL } from './shaders.js';
+import { loadWGSL, withConsts } from '../wgsl.js';
+
+const WG = 256; // workgroup size of the 1D kernels (and threads per FFT line)
 
 const S = GPUBufferUsage.STORAGE;
 const DST = GPUBufferUsage.COPY_DST;
@@ -8,8 +10,13 @@ const SRC = GPUBufferUsage.COPY_SRC;
 // place (forces come from the grid, not from other bodies directly).
 // Exposes the Renderer interface: posBuffers, current, velBuffer, count.
 export class ParticleMeshSimulation {
-  constructor(device) {
+  static async create(device) {
+    return new ParticleMeshSimulation(device, await loadWGSL(new URL('./shaders/pm.wgsl', import.meta.url)));
+  }
+
+  constructor(device, source) {
     this.device = device;
+    this.source = source; // shaders/pm.wgsl; specialized per grid size
     this.count = 0;
     this.current = 0;
     this.time = 0;
@@ -22,7 +29,9 @@ export class ParticleMeshSimulation {
 
   pipelinesFor(G) {
     if (!this.modules.has(G)) {
-      const module = this.device.createShaderModule({ label: `pm G=${G}`, code: makePmWGSL(G) });
+      const N = 2 * G;
+      const code = withConsts(this.source, { G, N, LOGN: Math.log2(N), WG });
+      const module = this.device.createShaderModule({ label: `pm G=${G}`, code });
       const p = {};
       for (const entry of ['deposit', 'rowsForward', 'transposeFwd', 'convolveT', 'transposeBack', 'rowsInverse', 'greenFill', 'greenRows', 'greenCols', 'greenDeconvolve', 'gradient', 'integrate']) {
         p[entry] = this.device.createComputePipeline({ label: `pm ${entry}`, layout: 'auto', compute: { module, entryPoint: entry } });

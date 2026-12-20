@@ -46,8 +46,8 @@ async function init() {
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: 'opaque' });
 
-  const sim = new TreePMSimulation(device);
-  const renderer = new Renderer(device, context, format);
+  const sim = await TreePMSimulation.create(device);
+  const renderer = await Renderer.create(device, context, format);
   const camera = new Camera2D();
   const timer = new GpuTimer(device, 5);
 

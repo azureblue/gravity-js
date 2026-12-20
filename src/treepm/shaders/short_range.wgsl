@@ -9,23 +9,8 @@
 // the softened force everywhere. The tree walk skips every node whose bodies
 // are all farther than rcut. The smooth long-range factor is tabulated in r^2
 // (built in simulation.js); the steep softened 1/r^3 part is computed exactly.
-
-import { FORCE_WG, END } from '../bh/shaders.js';
-
-export const TABLE = 1024; // short-range factor samples
-
-export const treePmForceWGSL = /* wgsl */ `
-const TABLE: u32 = ${TABLE}u;
-struct Params {           // the Barnes–Hut params buffer
-  n: u32,
-  numBlocks: u32,
-  dt: f32,
-  G: f32,
-  eps2: f32,
-  invTheta: f32,
-  leafSize: u32,
-  sortBlocks: u32,
-};
+//
+// Constants from JavaScript (withConsts): TABLE, FORCE_WG, END (see simulation.js).
 struct Split {
   origin: vec2f,          // PM grid corner
   invH: f32,
@@ -37,10 +22,10 @@ struct Split {
   center: vec2f,          // PM box center (bodies outside the grid)
   tableScale: f32,        // (TABLE - 1) / rcut^2
   hs: f32,                // spline softening support (2.8 x Plummer-equivalent eps)
-  table: array<vec4f, ${TABLE / 4}>, // long-range factor L(r) at r^2 = i / tableScale, 4 per vec4
+  table: array<vec4f, (TABLE / 4u)>, // long-range factor L(r) at r^2 = i / tableScale, 4 per vec4
 };
 
-@group(0) @binding(0) var<uniform> params: Params;
+#include "../../bh/shaders/params.wgsl"
 @group(0) @binding(1) var<storage, read> posIn: array<vec4f>;
 @group(0) @binding(2) var<storage, read> velIn: array<vec4f>;
 @group(0) @binding(3) var<storage, read> nodes: array<vec4u>;
@@ -51,15 +36,7 @@ struct Split {
 @group(0) @binding(8) var<uniform> split: Split;
 @group(0) @binding(9) var<storage, read> forceGrid: array<vec2f>; // long-range acceleration (includes G)
 
-// Escape of any node (see src/bh/shaders.js): internal in .w, leaves after the records.
-fn escapeOf(node: u32) -> u32 {
-  let leafBase = params.n - 1u;
-  if (node >= leafBase) {
-    let k = node - leafBase;
-    return nodes[2u * leafBase + (k >> 2u)][k & 3u];
-  }
-  return nodes[2u * node + 1u].w;
-}
+#include "../../bh/shaders/escape_of.wgsl"
 
 var<workgroup> wgCount: atomic<u32>;
 
@@ -111,10 +88,10 @@ fn longForce(p: vec2f) -> vec2f {
   return d * (params.G * split.totalMass * r * r * r);
 }
 
-@compute @workgroup_size(${FORCE_WG})
+@compute @workgroup_size(FORCE_WG)
 fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   if (lid.x == 0u) { atomicStore(&wgCount, 0u); }
-  for (var i = lid.x; i < TABLE; i += ${FORCE_WG}u) { longTable[i] = split.table[i >> 2u][i & 3u]; }
+  for (var i = lid.x; i < TABLE; i += FORCE_WG) { longTable[i] = split.table[i >> 2u][i & 3u]; }
   workgroupBarrier();
 
   let n = params.n;
@@ -127,7 +104,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id)
     var acc = vec3f(0.0);
     var node = 0u;
     loop {
-      if (node == ${END}u) { break; }
+      if (node == END) { break; }
       if (node >= leafBase) {
         let q = posIn[node - leafBase];
         acc += shortForce(q.xyz - p.xyz, q.w);
@@ -177,4 +154,3 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id)
   workgroupBarrier();
   if (lid.x == 0u) { atomicAdd(&counter[0], (atomicLoad(&wgCount) + 32u) / 64u); }
 }
-`;

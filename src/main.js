@@ -39,8 +39,8 @@ async function init() {
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: 'opaque' });
 
-  const sim = new Simulation(device);
-  const renderer = new Renderer(device, context, format);
+  const sim = await Simulation.create(device);
+  const renderer = await Renderer.create(device, context, format);
   const camera = new Camera2D();
   const timer = new GpuTimer(device);
 

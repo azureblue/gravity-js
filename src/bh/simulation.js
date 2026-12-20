@@ -1,23 +1,21 @@
-import {
-  WG,
-  FORCE_WG,
-  RADIX_BITS,
-  RADIX_PASSES,
-  NODE_ATOMIC_STRIDE,
-  boundsWGSL,
-  mortonWGSL,
-  sortLocalWGSL,
-  sortScanWGSL,
-  sortScatterWGSL,
-  gatherWGSL,
-  buildWGSL,
-  aggregateWGSL,
-  forceWGSL,
-  forceGroupWGSL,
-  escapeWGSL,
-  forceRopesWGSL,
-  SORT_BLOCK,
-} from './shaders.js';
+import { WG, FORCE_WG, RADIX_BITS, RADIX_PASSES, NODE_ATOMIC_STRIDE, SORT_BLOCK, WGSL_CONSTS } from './constants.js';
+import { loadWGSL, withConsts } from '../wgsl.js';
+
+// Kernel name -> shaders/ file.
+const KERNELS = {
+  bounds: 'bounds.wgsl',
+  morton: 'morton.wgsl',
+  sortLocal: 'sort_local.wgsl',
+  sortScan: 'sort_scan.wgsl',
+  sortScatter: 'sort_scatter.wgsl',
+  gather: 'gather.wgsl',
+  build: 'build.wgsl',
+  aggregate: 'aggregate.wgsl',
+  escape: 'escape.wgsl',
+  force: 'force_stack.wgsl',
+  forceGroup: 'force_group.wgsl',
+  forceRopes: 'force_ropes.wgsl',
+};
 
 const S = GPUBufferUsage.STORAGE;
 const DST = GPUBufferUsage.COPY_DST;
@@ -28,32 +26,27 @@ const SRC = GPUBufferUsage.COPY_SRC;
 // posB/velB, builds the tree over that, and integrates back into posA/velA.
 // Exposes the same surface the Renderer needs: posBuffers, current, velBuffer, count.
 export class BarnesHutSimulation {
-  constructor(device) {
+  static async create(device) {
+    const entries = await Promise.all(Object.entries(KERNELS).map(async ([name, file]) =>
+      [name, await loadWGSL(new URL(`./shaders/${file}`, import.meta.url))]));
+    return new BarnesHutSimulation(device, Object.fromEntries(entries));
+  }
+
+  // code: kernel name -> WGSL source (see create()).
+  constructor(device, code) {
     this.device = device;
     this.count = 0;
     this.current = 0;
     this.time = 0;
 
-    const make = (label, code) =>
-      device.createComputePipeline({
-        label,
+    this.p = {};
+    for (const [name, source] of Object.entries(code)) {
+      this.p[name] = device.createComputePipeline({
+        label: `bh ${name}`,
         layout: 'auto',
-        compute: { module: device.createShaderModule({ label, code }), entryPoint: 'main' },
+        compute: { module: device.createShaderModule({ label: `bh ${name}`, code: withConsts(source, WGSL_CONSTS) }), entryPoint: 'main' },
       });
-    this.p = {
-      bounds: make('bh bounds', boundsWGSL),
-      morton: make('bh morton', mortonWGSL),
-      sortLocal: make('bh sort local', sortLocalWGSL),
-      sortScan: make('bh sort scan', sortScanWGSL),
-      sortScatter: make('bh sort scatter', sortScatterWGSL),
-      gather: make('bh gather', gatherWGSL),
-      build: make('bh build', buildWGSL),
-      aggregate: make('bh aggregate', aggregateWGSL),
-      force: make('bh force', forceWGSL),
-      forceGroup: make('bh force (group)', forceGroupWGSL),
-      escape: make('bh escape', escapeWGSL),
-      forceRopes: make('bh force (ropes)', forceRopesWGSL),
-    };
+    }
 
     this.paramsBuffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | DST });
     this.paramsData = new ArrayBuffer(32);

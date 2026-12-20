@@ -1,12 +1,17 @@
-import { makeComputeWGSL } from './shaders.js';
+import { loadWGSL, withConsts } from './wgsl.js';
 
 // Owns the body buffers and the gravity compute pipeline.
 // Positions are ping-ponged (every invocation reads all positions, so we can't
 // update them in place); velocities are only touched by their own invocation
 // and are updated in place.
 export class Simulation {
-  constructor(device) {
+  static async create(device) {
+    return new Simulation(device, await loadWGSL(new URL('./shaders/allpairs.wgsl', import.meta.url)));
+  }
+
+  constructor(device, source) {
     this.device = device;
+    this.source = source;
     this.count = 0;
     this.heavy = 0; // number of bodies (stored first) that attract in "heavy only" mode
     this.current = 0; // index of the position buffer holding the latest state
@@ -44,7 +49,11 @@ export class Simulation {
           label: `gravity ${key}`,
           layout: this.pipelineLayout,
           compute: {
-            module: this.device.createShaderModule({ label: `gravity ${key}`, code: makeComputeWGSL(wg, bpt) }),
+            module: this.device.createShaderModule({
+              label: `gravity ${key}`,
+              // ~4 independent interactions in flight per thread.
+              code: withConsts(this.source, { WG: wg, BPT: bpt, UNROLL: Math.max(1, 4 / bpt) }),
+            }),
             entryPoint: 'main',
           },
         }),
