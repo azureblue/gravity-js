@@ -1,0 +1,234 @@
+import {
+  WG,
+  FORCE_WG,
+  RADIX_BITS,
+  RADIX_PASSES,
+  NODE_ATOMIC_STRIDE,
+  boundsWGSL,
+  mortonWGSL,
+  sortLocalWGSL,
+  sortScanWGSL,
+  sortScatterWGSL,
+  gatherWGSL,
+  buildWGSL,
+  aggregateWGSL,
+  forceWGSL,
+  forceGroupWGSL,
+  escapeWGSL,
+  forceRopesWGSL,
+  SORT_BLOCK,
+} from './shaders.js';
+
+const S = GPUBufferUsage.STORAGE;
+const DST = GPUBufferUsage.COPY_DST;
+const SRC = GPUBufferUsage.COPY_SRC;
+
+// Barnes–Hut simulation, entirely on the GPU. The current state always lives
+// in posA/velA (in Morton order of the previous step); each step sorts it into
+// posB/velB, builds the tree over that, and integrates back into posA/velA.
+// Exposes the same surface the Renderer needs: posBuffers, current, velBuffer, count.
+export class BarnesHutSimulation {
+  constructor(device) {
+    this.device = device;
+    this.count = 0;
+    this.current = 0;
+    this.time = 0;
+
+    const make = (label, code) =>
+      device.createComputePipeline({
+        label,
+        layout: 'auto',
+        compute: { module: device.createShaderModule({ label, code }), entryPoint: 'main' },
+      });
+    this.p = {
+      bounds: make('bh bounds', boundsWGSL),
+      morton: make('bh morton', mortonWGSL),
+      sortLocal: make('bh sort local', sortLocalWGSL),
+      sortScan: make('bh sort scan', sortScanWGSL),
+      sortScatter: make('bh sort scatter', sortScatterWGSL),
+      gather: make('bh gather', gatherWGSL),
+      build: make('bh build', buildWGSL),
+      aggregate: make('bh aggregate', aggregateWGSL),
+      force: make('bh force', forceWGSL),
+      forceGroup: make('bh force (group)', forceGroupWGSL),
+      escape: make('bh escape', escapeWGSL),
+      forceRopes: make('bh force (ropes)', forceRopesWGSL),
+    };
+
+    this.paramsBuffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | DST });
+    this.paramsData = new ArrayBuffer(32);
+    this.paramsF32 = new Float32Array(this.paramsData);
+    this.paramsU32 = new Uint32Array(this.paramsData);
+
+    // One tiny uniform per radix pass holding its bit shift.
+    this.passBuffers = [...Array(RADIX_PASSES).keys()].map((k) => {
+      const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | DST });
+      device.queue.writeBuffer(b, 0, new Uint32Array([k * RADIX_BITS, 0, 0, 0]));
+      return b;
+    });
+
+    this.boundsBuffer = device.createBuffer({ size: 32, usage: S | DST });
+    this.counterBuffer = device.createBuffer({ size: 16, usage: S | DST | SRC });
+    this.counterReadback = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | DST });
+    this.counterBusy = false;
+    this.interactionsPerBody = 0;
+  }
+
+  load(positions, velocities) {
+    const device = this.device;
+    this.destroyBuffers();
+    const n = (this.count = positions.length / 4);
+    this.numBlocks = Math.ceil(n / WG); // dispatch size of the per-body kernels
+    this.sortBlocks = Math.ceil(n / SORT_BLOCK);
+    const internal = Math.max(n - 1, 1);
+    const buf = (label, size, usage = S) => device.createBuffer({ label, size: Math.max(size, 16), usage });
+
+    const b = (this.buffers = {
+      posA: buf('posA', 16 * n, S | DST | SRC),
+      velA: buf('velA', 16 * n, S | DST | SRC),
+      posB: buf('posB', 16 * n),
+      velB: buf('velB', 16 * n),
+      keysA: buf('keysA', 4 * n),
+      valsA: buf('valsA', 4 * n),
+      keysB: buf('keysB', 4 * n),
+      valsB: buf('valsB', 4 * n),
+      rank: buf('rank', 4 * n),
+      hist: buf('hist', 4 * 16 * this.sortBlocks),
+      ranges: buf('ranges', 8 * internal),
+      escape: buf('escape', 4 * (2 * n - 1)),
+      children: buf('children', 8 * internal),
+      parent: buf('parent', 4 * (2 * n - 1)),
+      flags: buf('flags', 4 * internal, S | DST),
+      nodeData: buf('nodeData', 4 * NODE_ATOMIC_STRIDE * internal),
+      nodes: buf('nodes', 32 * internal),
+    });
+    device.queue.writeBuffer(b.posA, 0, positions);
+    device.queue.writeBuffer(b.velA, 0, velocities);
+
+    // Renderer interface.
+    this.posBuffers = [b.posA];
+    this.velBuffer = b.velA;
+    this.current = 0;
+    this.time = 0;
+
+    const bg = (pipeline, resources) =>
+      device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: Object.entries(resources).map(([binding, r]) => ({
+          binding: Number(binding),
+          resource: { buffer: r },
+        })),
+      });
+    const P = this.paramsBuffer;
+    const keys = [b.keysA, b.keysB];
+    const vals = [b.valsA, b.valsB];
+    this.bg = {
+      bounds: bg(this.p.bounds, { 0: P, 1: b.posA, 2: this.boundsBuffer }),
+      morton: bg(this.p.morton, { 0: P, 1: b.posA, 2: this.boundsBuffer, 3: b.keysA, 4: b.valsA }),
+      sortLocal: this.passBuffers.map((pass, k) =>
+        bg(this.p.sortLocal, { 0: P, 1: pass, 2: keys[k & 1], 3: b.hist, 4: b.rank }),
+      ),
+      sortScan: bg(this.p.sortScan, { 0: P, 3: b.hist }),
+      sortScatter: this.passBuffers.map((pass, k) =>
+        bg(this.p.sortScatter, {
+          0: P, 1: pass, 2: keys[k & 1], 3: b.hist, 4: b.rank, 5: vals[k & 1], 6: keys[1 - (k & 1)], 7: vals[1 - (k & 1)],
+        }),
+      ),
+      // RADIX_PASSES is even, so the sorted result ends up back in keysA/valsA.
+      gather: bg(this.p.gather, { 0: P, 1: b.valsA, 2: b.posA, 3: b.velA, 4: b.posB, 5: b.velB }),
+      build: bg(this.p.build, { 0: P, 1: b.keysA, 2: b.children, 3: b.parent, 4: b.ranges }),
+      escape: bg(this.p.escape, { 0: P, 1: b.children, 2: b.parent, 3: b.escape, 4: b.nodes }),
+      aggregate: bg(this.p.aggregate, {
+        0: P, 1: b.posB, 2: b.children, 3: b.parent, 4: b.flags, 5: b.nodeData, 6: b.nodes,
+      }),
+      force: bg(this.p.force, {
+        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 7: b.escape,
+      }),
+      forceRopes: bg(this.p.forceRopes, {
+        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 7: b.escape, 8: b.ranges,
+      }),
+      forceGroup: bg(this.p.forceGroup, {
+        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 7: b.escape,
+      }),
+    };
+  }
+
+  // Encodes `substeps` Barnes–Hut steps. Each step is two compute passes
+  // (tree, force) so the first step's phases can be timed separately.
+  // timer pairs: 0 = tree build, 1 = force (first step only).
+  step(encoder, { dt, G, softening, theta, substeps, traversal = 'ropes', leafSize = 8 }, timer) {
+    const n = this.count;
+    this.paramsU32[0] = n;
+    this.paramsU32[1] = this.numBlocks;
+    this.paramsF32[2] = dt;
+    this.paramsF32[3] = G;
+    this.paramsF32[4] = Math.max(softening * softening, 1e-12);
+    this.paramsF32[5] = 1 / Math.max(theta, 0.05);
+    this.paramsU32[6] = leafSize;
+    this.paramsU32[7] = this.sortBlocks;
+    this.device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
+
+    const blocks = this.numBlocks;
+    const b = this.buffers;
+    encoder.clearBuffer(this.counterBuffer);
+    for (let s = 0; s < substeps; s++) {
+      encoder.clearBuffer(this.boundsBuffer);
+      encoder.clearBuffer(b.flags);
+
+      const tree = encoder.beginComputePass({ label: 'bh tree', timestampWrites: s === 0 ? timer?.writes(0, 1) : undefined });
+      const run = (name, group, count) => {
+        tree.setPipeline(this.p[name]);
+        tree.setBindGroup(0, group);
+        tree.dispatchWorkgroups(count);
+      };
+      run('bounds', this.bg.bounds, blocks);
+      run('morton', this.bg.morton, blocks);
+      for (let k = 0; k < RADIX_PASSES; k++) {
+        run('sortLocal', this.bg.sortLocal[k], this.sortBlocks);
+        run('sortScan', this.bg.sortScan, 1);
+        run('sortScatter', this.bg.sortScatter[k], this.sortBlocks);
+      }
+      run('gather', this.bg.gather, blocks);
+      run('build', this.bg.build, Math.max(1, Math.ceil((n - 1) / WG)));
+      run('aggregate', this.bg.aggregate, blocks);
+      run('escape', this.bg.escape, Math.ceil((2 * n - 1) / WG));
+      tree.end();
+
+      const force = encoder.beginComputePass({ label: 'bh force', timestampWrites: s === 0 ? timer?.writes(2, 3) : undefined });
+      // 'ropes': stackless per-body walk with leaf buckets; 'stack': per-body walk
+      // with a private stack; 'group': each workgroup walks the tree together.
+      const kind = { ropes: 'forceRopes', stack: 'force', body: 'force', group: 'forceGroup' }[traversal];
+      force.setPipeline(this.p[kind]);
+      force.setBindGroup(0, this.bg[kind]);
+      force.dispatchWorkgroups(Math.ceil(n / FORCE_WG));
+      force.end();
+    }
+    this.time += dt * substeps;
+    this.lastSubsteps = substeps;
+  }
+
+  // Copy the interaction counter for reading (call once per frame after step()).
+  requestStats(encoder) {
+    if (this.counterBusy || !this.lastSubsteps) return false;
+    encoder.copyBufferToBuffer(this.counterBuffer, 0, this.counterReadback, 0, 16);
+    this.statsPending = this.lastSubsteps;
+    return true;
+  }
+
+  // Call after submit if requestStats() returned true.
+  collectStats() {
+    const steps = this.statsPending;
+    const n = this.count;
+    this.counterBusy = true;
+    this.counterReadback.mapAsync(GPUMapMode.READ).then(() => {
+      const c = new Uint32Array(this.counterReadback.getMappedRange())[0];
+      this.counterReadback.unmap();
+      this.counterBusy = false;
+      if (n === this.count) this.interactionsPerBody = (c * 64) / (steps * n);
+    });
+  }
+
+  destroyBuffers() {
+    if (this.buffers) Object.values(this.buffers).forEach((x) => x.destroy());
+  }
+}

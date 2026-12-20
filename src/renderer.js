@@ -106,7 +106,7 @@ export class Renderer {
   }
 
   // camera: { viewProj: Float32Array(16), projScale: [sx, sy] }
-  // opts: { radius, minPixels, brightness, speedScale, massRef, trails, trailFade, timer? }
+  // opts: { radius, minPixels, brightness, speedScale, massRef, trails, trailFade, timer?, timerPair? (default 1) }
   render(encoder, sim, camera, opts) {
     const d = this.cameraData;
     d.set(camera.viewProj, 0);
@@ -124,7 +124,7 @@ export class Renderer {
     const keep = opts.trails && !this.clearNextFrame;
     this.clearNextFrame = false;
     const pass = encoder.beginRenderPass({
-      timestampWrites: opts.timer?.writes(2, undefined),
+      timestampWrites: opts.timer?.writes(2 * (opts.timerPair ?? 1), undefined),
       colorAttachments: [
         {
           view: this.hdrView,
@@ -146,7 +146,7 @@ export class Renderer {
     pass.end();
 
     const out = encoder.beginRenderPass({
-      timestampWrites: opts.timer?.writes(undefined, 3),
+      timestampWrites: opts.timer?.writes(undefined, 2 * (opts.timerPair ?? 1) + 1),
       colorAttachments: [
         {
           view: this.context.getCurrentTexture().createView(),

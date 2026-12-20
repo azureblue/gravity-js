@@ -6,6 +6,37 @@ All-pairs O(N²) gravity in a WebGPU compute shader, rendered with WebGPU. No bu
 
 Needs a WebGPU browser (Chrome/Edge 113+, recent Firefox/Safari). ES modules need a server, so opening the file directly won't work.
 
+Two pages:
+- `index.html`: all-pairs O(N²) (exact; heavy-only mode for huge N).
+- `bh.html`: Barnes–Hut O(N log N), fully on the GPU (no CPU tree build).
+
+## Barnes–Hut (`bh.html`)
+
+Every step runs entirely in compute shaders (`src/bh/shaders.js`):
+
+1. **bounds**: AABB via workgroup reduction + `atomicMax` on order-preserving uint floats
+2. **morton**: 32-bit 2D Morton key per body
+3. **radix sort**: 8 passes × 4 bits. Blocks of 1024 keys (4 per thread); stable ranks via one packed
+   (16 × 16-bit counters) scan, a single-workgroup scan of the digit-major histogram, then scatter
+4. **gather**: bodies physically reordered into Morton order (coherent traversal and memory access)
+5. **build**: Karras 2012 binary radix tree, one thread per internal node, duplicate keys tie-broken by index
+6. **aggregate**: bottom-up mass/center of mass/AABB, one thread per leaf; the second child to arrive
+   (atomic flag) computes the parent; child data is exchanged through atomics
+7. **escape**: "rope" per node: where to continue once it's done (stackless traversal)
+8. **force**: a node is one mass if `|com − p| > size/θ + |com − box center|`; then kick + drift. Traversal modes:
+   - *ropes* (default): stackless per-body walk; opened nodes with ≤ 8 bodies are summed directly over their
+     contiguous sorted range (leaf buckets)
+   - *stack*: per-body walk with a private stack
+   - *group*: 64 neighbouring bodies walk together and share an interaction list (Bonsai-style); ~3× more
+     accurate at the same θ, but slower on Intel iGPUs (many barriers and shared atomics)
+
+GPU time per step on Intel HD 630 (galaxy, θ = 0.8, ropes): 32K ≈ 5.3 ms, 65K ≈ 10–15 ms, 131K ≈ 28 ms.
+At θ = 1.0: 4.1 / 10.0 / 22 ms. All-pairs at 32K is ≈ 134 ms per step.
+
+Measured against exact forces (5000 clustered bodies): mean error 0.38% at θ = 0.5, 0.7% at θ = 0.7.
+Over 600 steps of a galaxy collision, the core trajectories match the all-pairs run within ~0.02 units.
+Barnes–Hut forces aren't pairwise-symmetric, so total momentum drifts slightly (expected).
+
 ## Performance
 
 The stats panel shows the GPU name (warns if it's a software adapter) and per-frame GPU time for
@@ -26,6 +57,7 @@ compute vs. render, using timestamp queries.
 - `src/camera2d.js`: orthographic pan/zoom camera.
 - `src/presets.js`: initial conditions (G = 1).
 - `src/timer.js`: GPU timestamp-query timing.
+- `src/bh/`: Barnes–Hut simulation, kernels and page script (reuses the renderer, camera, presets, timer).
 - `src/main.js`: UI, input, main loop.
 
 ## Ready for 3D
