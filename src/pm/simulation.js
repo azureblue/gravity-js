@@ -2,6 +2,7 @@ import { loadWGSL, withConsts } from '../wgsl.js';
 import { grownCapacity, copyBodies, appendBodies, makeScratch } from '../append.js';
 import { StepControl } from '../stepcontrol.js';
 import { BodySoftening } from '../bodysoftening.js';
+import { compactSim } from '../compact.js';
 
 const WG = 256; // workgroup size of the 1D kernels (and threads per FFT line)
 
@@ -68,6 +69,12 @@ export class ParticleMeshSimulation {
     this.setup({ G, box, n, pos, vel, heavy, lightMass: light, rs: 0 });
     this.control.reset(positions, dt);
     this.soft.reset();
+  }
+
+  // Removes the bodies merged away (compact.js), keeping the heavy bodies first.
+  compact() {
+    const dt = this.control.values?.dtMax ?? 0.001;
+    return compactSim(this, (pos, vel, heavy) => this.load(pos, vel, { G: this.G, box: this.box, heavy, dt }));
   }
 
   // Simulated time (read back from the GPU, a frame or so behind).

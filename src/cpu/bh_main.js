@@ -18,6 +18,7 @@ import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
 import { CpuStepControl, bindAdaptive, bindCheckbox, formatStep } from '../stepcontrol.js';
 import { correctCpu } from '../bodysoftening.js';
+import { wantsCompaction, filterAlive } from '../compact.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -133,6 +134,7 @@ async function init() {
   let dirty = false;
   const control = new CpuStepControl(); // the step (adaptive or fixed) and the sim time
   let mergedCount = 0; // bodies merged away (on contact) since the reset
+  let deadCount = 0; // of those, still in the arrays (massless): removed once enough gather (compact.js)
   let contactStep = 0; // debris contacts are checked every 4th step (bodysoftening.js, correctCpu)
   let stepsThisFrame = 0;
   let stepsSinceStats = 0;
@@ -259,6 +261,7 @@ async function init() {
     speedScale = p.speedScale;
     control.reset(pos, ui.dt);
     mergedCount = 0;
+    deadCount = 0;
 
     view.count = n;
     gpuCapacity = 0; // fresh buffers (and trails) for a new system
@@ -294,10 +297,22 @@ async function init() {
       shared.step({ theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group, kick: ui.G * kick, dt })
         .then(async (r) => {
           if (gen !== generation) return;
-          mergedCount += correctCpu(shared.posView(), shared.velView(), stepN, { ...ui, units, dt, kick, debris: (contactStep++ & 3) === 0 }); // pairs of real bodies
+          const merged = correctCpu(shared.posView(), shared.velView(), stepN, { ...ui, units, dt, kick, debris: (contactStep++ & 3) === 0 }); // pairs of real bodies
+          mergedCount += merged;
+          deadCount += merged;
           tuner.record(tag, r.buildMs + r.forceMs);
           finishStep(t0, r.buildMs, r.forceMs, r.interactions / stepN, r.threads);
           if (pending.length) await applyPending();
+          if (wantsCompaction(deadCount, shared.n)) {
+            // drop the merged-away bodies (shared memory: reload it)
+            const kept = filterAlive(shared.posView(), shared.velView(), shared.n);
+            await shared.load(kept.pos, kept.vel, ui.threads);
+            if (gen !== generation) return;
+            n = shared.n;
+            view.count = n;
+            deadCount = 0;
+            control.rebase(kept.pos);
+          }
           inFlight = false;
           runStep();
         });
@@ -324,7 +339,19 @@ async function init() {
         b = Math.max(b, r.buildMs);
         f = Math.max(f, r.forceMs);
       }
-      mergedCount += correctCpu(pos, vel, stepN, { ...ui, units, dt, kick: kickDt, debris: (contactStep++ & 3) === 0 }); // pairs of real bodies: their radii
+      const merged = correctCpu(pos, vel, stepN, { ...ui, units, dt, kick: kickDt, debris: (contactStep++ & 3) === 0 }); // pairs of real bodies: their radii
+      mergedCount += merged;
+      deadCount += merged;
+      if (wantsCompaction(deadCount, pos.length / 4)) {
+        // drop the merged-away bodies (the workers get the state with every step)
+        const kept = filterAlive(pos, vel, pos.length / 4);
+        pos = kept.pos;
+        vel = kept.vel;
+        n = kept.alive;
+        view.count = n;
+        deadCount = 0;
+        control.rebase(pos);
+      }
       tuner.record(tag, b + f);
       finishStep(t0, b, f, inter / stepN, work.length);
       inFlight = false;
@@ -471,7 +498,7 @@ async function init() {
       const sps = (stepsSinceStats * 1000) / elapsed;
       statsEl.textContent =
         (ui.paused ? `FPS          ${fps.toFixed(1)} (paused)\n` : `FPS          ${ups.toFixed(1)}  (screen ${fps.toFixed(0)})\n`) +
-        `Bodies       ${(n - mergedCount).toLocaleString()}${mergedCount ? ` (${mergedCount.toLocaleString()} merged)` : ''}\n` +
+        `Bodies       ${(n - deadCount).toLocaleString()}${mergedCount ? ` (${mergedCount.toLocaleString()} merged)` : ''}\n` +
         `Threads      ${lastThreads}${shared ? ' (shared memory)' : ' (copying)'}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +
         `Step time    ${stepMs.toFixed(2)} ms (wall clock)\n` +

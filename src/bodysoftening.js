@@ -38,7 +38,8 @@ export class BodySoftening {
     this.listCount = device.createBuffer({ size: 32, usage: S | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.readback = device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     this.data = new ArrayBuffer(48);
-    this.merged = 0; // bodies absorbed since load (read back)
+    this.merged = 0; // bodies absorbed since load or compaction (read back): dead, still in the buffers
+    this.mergedEarlier = 0; // absorbed and already removed (compact.js)
     this.mergeList = device.createBuffer({ size: 8 * 4096, usage: S });
     this.bodyCap = 0; // per-body buffer (links: next in cell, absorber) and the hash grid: grown on demand
     this.hashSize = 0;
@@ -128,10 +129,17 @@ export class BodySoftening {
     pass.dispatchWorkgroups(1);
   }
 
+  // Bodies merged since the start: those still in the buffers (merged, dead) and those already
+  // removed (compact.js).
+  get mergedTotal() {
+    return this.mergedEarlier + this.merged;
+  }
+
   // New bodies: the merge counter starts again.
   reset() {
     this.device.queue.writeBuffer(this.listCount, 0, new Uint32Array(8));
     this.merged = 0;
+    this.mergedEarlier = 0;
     this.epoch = (this.epoch ?? 0) + 1;
   }
 

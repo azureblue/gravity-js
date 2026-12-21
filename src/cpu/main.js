@@ -18,6 +18,7 @@ import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
 import { CpuStepControl, bindAdaptive, bindCheckbox, formatStep } from '../stepcontrol.js';
 import { correctCpu } from '../bodysoftening.js';
+import { wantsCompaction, filterAlive } from '../compact.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -121,6 +122,7 @@ async function init() {
   let dirty = false;
   const control = new CpuStepControl(); // the step (adaptive or fixed) and the sim time
   let mergedCount = 0; // bodies merged away (on contact) since the reset
+  let deadCount = 0; // of those, still in the arrays (massless): removed once enough gather (compact.js)
   let contactStep = 0; // debris contacts are checked every 4th step (bodysoftening.js, correctCpu)
   let stepsThisFrame = 0;
   let stepsSinceStats = 0;
@@ -221,6 +223,7 @@ async function init() {
     speedScale = p.speedScale;
     control.reset(pos, ui.dt);
     mergedCount = 0;
+    deadCount = 0;
 
     view.count = n;
     gpuCapacity = 0; // fresh buffers (and trails) for a new system
@@ -228,6 +231,19 @@ async function init() {
     dirty = true;
     capacity = 0;
     await initWorkers();
+  }
+
+  // Removes the bodies merged away once enough have gathered (they still cost their share of every step).
+  function dropMerged() {
+    const all = pos.length / 4;
+    if (!wantsCompaction(deadCount, all)) return;
+    const kept = filterAlive(pos, vel, all);
+    pos = kept.pos;
+    vel = kept.vel;
+    n = kept.alive;
+    deadCount = 0;
+    view.count = n;
+    control.rebase(pos);
   }
 
   // One step: every worker computes its slice against all bodies.
@@ -249,7 +265,10 @@ async function init() {
           pos.set(r.pos, 4 * r.first); // `pos` may have grown meanwhile: same indices
           vel.set(r.vel, 4 * r.first);
         }
-        mergedCount += correctCpu(pos, vel, base.n, { ...ui, units, dt, kick, debris: (contactStep++ & 3) === 0 }); // pairs of real bodies: their radii
+        const merged = correctCpu(pos, vel, base.n, { ...ui, units, dt, kick, debris: (contactStep++ & 3) === 0 }); // pairs of real bodies: their radii
+        mergedCount += merged;
+        deadCount += merged;
+        dropMerged();
         const ms = performance.now() - t0;
         stepMs = stepMs ? stepMs + 0.1 * (ms - stepMs) : ms;
         lastThreads = work.length;
@@ -375,7 +394,7 @@ async function init() {
       const pairs = sps * n * n;
       statsEl.textContent =
         (ui.paused ? `FPS          ${fps.toFixed(1)} (paused)\n` : `FPS          ${ups.toFixed(1)}  (screen ${fps.toFixed(0)})\n`) +
-        `Bodies       ${(n - mergedCount).toLocaleString()}${mergedCount ? ` (${mergedCount.toLocaleString()} merged)` : ''}\n` +
+        `Bodies       ${(n - deadCount).toLocaleString()}${mergedCount ? ` (${mergedCount.toLocaleString()} merged)` : ''}\n` +
         `Threads      ${lastThreads}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +
         `Step time    ${stepMs.toFixed(2)} ms (wall clock)\n` +

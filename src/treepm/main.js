@@ -11,6 +11,7 @@ import { Toolset } from '../tools.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
 import { bindAdaptive, bindCheckbox, formatStep } from '../stepcontrol.js';
+import { wantsCompaction } from '../compact.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -218,6 +219,7 @@ async function init() {
   }
 
   const statsEl = $('stats');
+  let compacting = false; // merged bodies are being removed (stepping waits)
   let frames = 0, stepsSinceStats = 0;
   let lastStats = performance.now(), lastFrame = lastStats;
   let worstFrame = 0, bestFrame = Infinity, intervals = [];
@@ -239,7 +241,7 @@ async function init() {
     }
 
     const encoder = device.createCommandEncoder();
-    const steps = ui.paused ? 0 : stepsThisFrame();
+    const steps = ui.paused || compacting ? 0 : stepsThisFrame();
     let tag = -1;
     let statsRequested = false;
     if (steps > 0) {
@@ -270,6 +272,11 @@ async function init() {
     timer.collect();
     sim.control.collect();
     sim.soft.collect();
+    // Merged-away bodies still cost their share of every step: once enough have gathered, drop them.
+    if (!compacting && wantsCompaction(sim.soft.merged, sim.count)) {
+      compacting = true;
+      sim.compact().catch((e) => console.error('compaction:', e)).finally(() => (compacting = false));
+    }
     if (statsRequested) {
       sim.collectStats();
       wantStats = false;
@@ -294,7 +301,7 @@ async function init() {
       statsEl.textContent =
         `FPS          ${fps.toFixed(1)}  (worst ${worstFrame.toFixed(0)} ms)\n` +
         `Dropped      ${dropped} of ${intervals.length} frames\n` +
-        `Bodies       ${(sim.count - sim.soft.merged).toLocaleString()}${sim.soft.merged ? ` (${sim.soft.merged.toLocaleString()} merged)` : ''}\n` +
+        `Bodies       ${(sim.count - sim.soft.merged).toLocaleString()}${sim.soft.mergedTotal ? ` (${sim.soft.mergedTotal.toLocaleString()} merged)` : ''}\n` +
         `Grid         ${sim.G}², cell ${sim.cellSize.toFixed(4)}\n` +
         `Split rs     ${sim.rs.toFixed(4)}, cutoff ${sim.rcut.toFixed(3)}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +

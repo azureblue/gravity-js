@@ -3,6 +3,7 @@ import { loadWGSL, withConsts } from '../wgsl.js';
 import { grownCapacity, copyBodies, appendBodies } from '../append.js';
 import { StepControl } from '../stepcontrol.js';
 import { BodySoftening } from '../bodysoftening.js';
+import { compactSim } from '../compact.js';
 
 // Kernel name -> shaders/ file.
 const KERNELS = {
@@ -85,6 +86,12 @@ export class BarnesHutSimulation {
     this.device.queue.writeBuffer(this.buffers.velA, 0, velocities);
     this.control.reset(positions, dt);
     this.soft.reset();
+  }
+
+  // Removes the bodies merged away (compact.js).
+  compact() {
+    const dt = this.control.values?.dtMax ?? 0.001;
+    return compactSim(this, (pos, vel) => this.load(pos, vel, dt));
   }
 
   // Simulated time (read back from the GPU, a frame or so behind).

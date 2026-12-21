@@ -2,6 +2,7 @@ import { loadWGSL, withConsts } from './wgsl.js';
 import { grownCapacity, copyBodies, appendBodies, makeScratch } from './append.js';
 import { StepControl } from './stepcontrol.js';
 import { BodySoftening } from './bodysoftening.js';
+import { compactSim } from './compact.js';
 
 // Owns the body buffers and the gravity compute pipeline.
 // Positions are ping-ponged (every invocation reads all positions, so we can't
@@ -85,6 +86,12 @@ export class Simulation {
     this.device.queue.writeBuffer(this.velBuffer, 0, velocities);
     this.control.reset(positions, dt);
     this.soft.reset();
+  }
+
+  // Removes the bodies merged away (compact.js), keeping the heavy bodies first.
+  compact() {
+    const dt = this.control.values?.dtMax ?? 0.001;
+    return compactSim(this, (pos, vel, heavy) => this.load(pos, vel, heavy, dt));
   }
 
   // Simulated time (read back from the GPU, a frame or so behind).

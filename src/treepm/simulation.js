@@ -2,6 +2,7 @@ import { BarnesHutSimulation } from '../bh/simulation.js';
 import { ParticleMeshSimulation } from '../pm/simulation.js';
 import { FORCE_WG, END } from '../bh/constants.js';
 import { loadWGSL, withConsts } from '../wgsl.js';
+import { compactSim } from '../compact.js';
 
 const TABLE = 1024; // samples of the long-range force factor
 
@@ -60,6 +61,13 @@ export class TreePMSimulation {
 
   get control() { return this.bh.control; } // the step (adaptive or fixed) and the sim time
   get soft() { return this.bh.soft; } // per-body softening and merging
+
+  // Removes the bodies merged away (compact.js).
+  compact() {
+    const dt = this.control.values?.dtMax ?? 0.001;
+    return compactSim(this, (pos, vel) =>
+      this.load(pos, vel, { grid: this.grid, box: this.box, rsCells: this.rsCells, rcutFactor: this.rcutFactor, dt }));
+  }
   get time() { return this.bh.control.time; }
   get count() { return this.bh.count; }
   get posBuffers() { return this.bh.posBuffers; }

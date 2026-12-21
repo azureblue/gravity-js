@@ -9,6 +9,7 @@ import { Toolset } from './tools.js';
 import { requestAdapter, showAdapters } from './gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from './units.js';
 import { bindAdaptive, bindCheckbox, formatStep } from './stepcontrol.js';
+import { wantsCompaction } from './compact.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -243,6 +244,7 @@ async function init() {
   }
 
   const statsEl = $('stats');
+  let compacting = false; // merged bodies are being removed (stepping waits)
   let frames = 0;
   let stepsSinceStats = 0;
   let lastStats = performance.now();
@@ -280,7 +282,7 @@ async function init() {
       sim.setKernel(pick.config.wg, pick.config.bpt);
       tag = pick.tag;
     }
-    const steps = ui.paused ? 0 : stepsThisFrame();
+    const steps = ui.paused || compacting ? 0 : stepsThisFrame();
     if (steps > 0) {
       sim.step(
         encoder,
@@ -310,6 +312,11 @@ async function init() {
     timer.collect();
     sim.control.collect();
     sim.soft.collect();
+    // Merged-away bodies still cost their share of every step: once enough have gathered, drop them.
+    if (!compacting && wantsCompaction(sim.soft.merged, sim.count)) {
+      compacting = true;
+      sim.compact().catch((e) => console.error('compaction:', e)).finally(() => (compacting = false));
+    }
 
     frames++;
     const interval = now - lastFrame;
@@ -329,7 +336,7 @@ async function init() {
       statsEl.textContent =
         `FPS          ${fps.toFixed(1)}  (worst ${worstFrame.toFixed(0)} ms)\n` +
         `Dropped      ${dropped} of ${intervals.length} frames\n` +
-        `Bodies       ${(sim.count - sim.soft.merged).toLocaleString()}${sim.soft.merged ? ` (${sim.soft.merged.toLocaleString()} merged)` : ''}` +
+        `Bodies       ${(sim.count - sim.soft.merged).toLocaleString()}${sim.soft.mergedTotal ? ` (${sim.soft.mergedTotal.toLocaleString()} merged)` : ''}` +
         (sources < sim.count ? ` (${sources} attract)` : '') +
         `\nSteps/s      ${sps.toFixed(0)}\n` +
         `Interactions ${pairs >= 1e9 ? (pairs / 1e9).toFixed(2) + ' G' : (pairs / 1e6).toFixed(1) + ' M'}/s\n` +

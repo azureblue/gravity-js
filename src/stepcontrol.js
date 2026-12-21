@@ -126,6 +126,16 @@ export class StepControl {
     this.epoch++;
   }
 
+  // The clock state (sim time, step) from a read-back copy of the buffer (compact.js): the
+  // bodies were reloaded, the time goes on.
+  restore(bytes) {
+    this.device.queue.writeBuffer(this.buffer, 0, bytes, 0, CONTROL_OFFSET);
+    const f = new Float32Array(bytes);
+    this.time = f[2] + f[3];
+    this.dt = f[0];
+    this.epoch++;
+  }
+
   // Bodies were added (count afterwards: n).
   add(pos, n) {
     this.moments.add(pos);
@@ -247,6 +257,12 @@ export class CpuStepControl {
   }
 
   add(pos) {
+    this.moments.add(pos);
+  }
+
+  // The bodies were replaced by these (merged-away ones removed, compact.js); the time goes on.
+  rebase(pos) {
+    this.moments.clear();
     this.moments.add(pos);
   }
 
