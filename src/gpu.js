@@ -48,6 +48,16 @@ export async function showAdapters(current) {
   select.title = real > 1
     ? 'GPUs the browser offers (asked with each power preference). Switching reloads the page.'
     : 'The browser offers one GPU (plus software rendering, if listed). Browsers pick the GPU themselves; on Windows, chrome://flags/#force-high-performance-gpu makes Chrome use the discrete one.';
+  // Chrome on Windows offers one GPU, whatever the hint: say how to switch.
+  const windows = /Windows/.test(navigator.userAgentData?.platform ?? navigator.userAgent);
+  if (real <= 1 && windows) {
+    const note = document.createElement('div');
+    note.className = 'gpu-note';
+    note.style.cssText = 'color: #778; margin: -2px 0 6px; font-size: 11px;';
+    note.textContent = 'Chrome uses one GPU on Windows. For the discrete one: chrome://flags/#force-high-performance-gpu, ' +
+      'or Windows Settings → Display → Graphics → Chrome → High performance; then restart Chrome.';
+    select.closest('.row')?.after(note);
+  }
   select.addEventListener('change', () => {
     const params = new URLSearchParams(location.search);
     params.set('gpu.adapter', select.value);
