@@ -156,6 +156,7 @@ export class TreePMSimulation {
     this.updateSplit(softening);
     bh.writeParams({ dt, G, softening, theta, leafSize });
     bh.control.configure(opts);
+    bh.soft.configure({ ...opts, count: bh.count, hs: this.hs }); // the short range uses the cubic spline
     const eps = pm.writeParams({ dt, G, softening });
     pm.encodeGreen(encoder, eps);
     encoder.clearBuffer(bh.counterBuffer);
@@ -171,6 +172,7 @@ export class TreePMSimulation {
       pass.setPipeline(this.pipeline);
       pass.setBindGroup(0, this.bindGroup);
       pass.dispatchWorkgroups(Math.ceil(bh.count / FORCE_WG));
+      bh.soft.encode(pass, bh.control.buffer, bh.buffers.posA, bh.buffers.velA);
       bh.control.finish(pass);
       pass.end();
     }

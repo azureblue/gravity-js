@@ -1,6 +1,7 @@
 import { loadWGSL, withConsts } from './wgsl.js';
 import { Settings } from './settings.js';
 import { formatDuration } from './units.js';
+import { radiusOf } from './bodysoftening.js';
 
 // The adaptive global time step: every body takes the same step, set each step
 // from the pairs that matter (see shaders/step_control.wgsl for the scheme). The
@@ -10,7 +11,7 @@ import { formatDuration } from './units.js';
 const WG = 256;
 const HMAX = 8192;
 const REAL = 2; // vel.w (type) of planets, stars and black holes // heavy-list capacity (beyond: those bodies' pairs are not checked)
-const CLOCK_SIZE = 96;
+const CLOCK_SIZE = 112;
 const CONTROL_OFFSET = 48; // the page-written part of the clock (dtMax ...)
 
 // Mass moments of the bodies: the energy budget's scale M² / R (R: rms radius about
@@ -44,7 +45,8 @@ class Moments {
 }
 
 // The scheme's numbers from the page's settings.
-// ui: dt (the largest step), softening, G; adaptive (boolean).
+// ui: dt (the largest step), softening, G; adaptive (boolean); bodySoftening (k) and units
+// (pairs of real bodies are softened by their radii, bodysoftening.js).
 function controlValues(ui, moments) {
   const s = Settings.timeStep;
   const eps = Math.max(ui.softening, 1e-6);
@@ -62,6 +64,8 @@ function controlValues(ui, moments) {
     eps2: eps * eps,
     adaptive: !!ui.adaptive,
     growth: s.growth,
+    bodySoft: ui.bodySoftening ?? 0,
+    units: ui.units,
   };
 }
 
@@ -159,12 +163,15 @@ export class StepControl {
     f[1] = c.dtMin;
     f[2] = c.eta;
     f[3] = c.budget;
+    f[4] = c.bodySoft;
     f[5] = c.heavyMass;
     f[6] = c.G;
     f[7] = c.eps2;
     u[8] = this.count;
     u[9] = c.adaptive ? 1 : 0;
     f[10] = c.growth;
+    f[12] = c.units?.mass ?? 1;
+    f[13] = c.units?.lengthAU ?? 1;
     this.device.queue.writeBuffer(this.buffer, CONTROL_OFFSET, data);
   }
 
@@ -213,6 +220,7 @@ export class StepControl {
       this.dt = f[0];
       this.lastMin = f[8] > 1e38 ? Infinity : f[8];
       this.lastHeavy = u[9];
+      this.steps = u[5];
     });
   }
 }
@@ -269,53 +277,94 @@ export class CpuStepControl {
   }
 }
 
-// step_control.wgsl's collect + pairs, in JavaScript.
+// step_control.wgsl's collect + pairs, in JavaScript (the pair step inlined: this runs
+// on the page's main thread every step, bodies × heavy list).
 function shortestPairStep(pos, vel, n, c) {
-  const heavy = [];
+  const k = c.bodySoft > 0 ? c.bodySoft : 0;
+  // the heavy list: real bodies (planets, stars, black holes) and heavy ones
+  const idx = [];
+  let dustMax = 0; // the heaviest body that isn't real
   for (let i = 0; i < n; i++) {
     const m = pos[4 * i + 3];
-    if (m > 0 && (m >= c.heavyMass || vel[4 * i + 3] >= REAL)) heavy.push(i);
+    const real = vel[4 * i + 3] >= REAL;
+    if (!real && m > dustMax) dustMax = m;
+    if (m > 0 && (m >= c.heavyMass || real)) idx.push(i);
   }
-  let best = Infinity;
-  if (heavy.length === 0) return best;
+  const H = idx.length;
+  if (H === 0) return Infinity;
+  const hx = new Float64Array(H), hy = new Float64Array(H), hz = new Float64Array(H), hm = new Float64Array(H);
+  const hvx = new Float64Array(H), hvy = new Float64Array(H), hvz = new Float64Array(H), hr = new Float64Array(H);
+  const hreal = new Uint8Array(H);
+  idx.forEach((j, h) => {
+    hx[h] = pos[4 * j]; hy[h] = pos[4 * j + 1]; hz[h] = pos[4 * j + 2]; hm[h] = pos[4 * j + 3];
+    hvx[h] = vel[4 * j]; hvy[h] = vel[4 * j + 1]; hvz[h] = vel[4 * j + 2];
+    hreal[h] = vel[4 * j + 3] >= REAL ? 1 : 0;
+    hr[h] = hreal[h] && k ? k * radiusOf(pos, vel, j, c.units) : 0; // radius for the pair softening
+  });
+  const { eta, budget, G, eps2 } = c;
+  const etaMin = Math.min(0.5, eta);
+  // Per heavy body, the distance beyond which no pair with a body that isn't real (mass <= dustMax)
+  // can need a step below dtMax (the test below, solved for r): those pairs are skipped by distance.
+  const reach2 = new Float64Array(H);
+  const lim2 = c.dtMax * c.dtMax;
+  for (let h = 0; h < H; h++) {
+    const mu = G * (dustMax + hm[h]);
+    const bound2 = (r) => Math.max(eta * eta, budget > 0 ? (budget * r) / (dustMax * hm[h]) : 0) * ((r * r * r) / mu) * etaMin;
+    if (!(mu > 0) || !(dustMax > 0)) { reach2[h] = 0; continue; }
+    let lo = 1e-30, hi = 1e30; // bisection in log r
+    for (let it = 0; it < 80; it++) {
+      const mid = Math.sqrt(lo * hi);
+      if (bound2(mid) < lim2) lo = mid;
+      else hi = mid;
+    }
+    reach2[h] = hi * hi * 1.0001;
+  }
+  // only steps below the largest matter
+  let best = c.dtMax, best2 = best * best;
   for (let i = 0; i < n; i++) {
     const mi = pos[4 * i + 3];
     if (!(mi > 0)) continue;
     const x = pos[4 * i], y = pos[4 * i + 1], z = pos[4 * i + 2];
-    for (const j of heavy) {
-      const mj = pos[4 * j + 3];
-      const dx = pos[4 * j] - x, dy = pos[4 * j + 1] - y, dz = pos[4 * j + 2] - z;
+    const vx = vel[4 * i], vy = vel[4 * i + 1], vz = vel[4 * i + 2];
+    const realI = vel[4 * i + 3] >= REAL;
+    const ri = realI && k ? k * radiusOf(pos, vel, i, c.units) : 0;
+    for (let h = 0; h < H; h++) {
+      const dx = hx[h] - x, dy = hy[h] - y, dz = hz[h] - z;
       const d2 = dx * dx + dy * dy + dz * dz;
-      const r2 = d2 + c.eps2;
-      if (d2 === 0) continue;
-      const s = pairStep(
-        r2,
-        vel[4 * j] - vel[4 * i], vel[4 * j + 1] - vel[4 * i + 1], vel[4 * j + 2] - vel[4 * i + 2],
-        mi * mj, mi + mj, vel[4 * i + 3] >= REAL && vel[4 * j + 3] >= REAL, c,
-      );
-      if (s < best) best = s;
+      if (d2 === 0) continue; // itself
+      const real = realI && hreal[h] === 1;
+      if (!realI && d2 >= reach2[h]) continue; // too far to matter (see reach2)
+      let r2 = d2 + eps2;
+      if (real && k) {
+        const e = ri > hr[h] ? ri : hr[h];
+        if (e * e > eps2) r2 = d2 + e * e; // a pair of real bodies: softened by the larger radius
+      }
+      // pairStep (step_control.wgsl), after a cheap test: the step is at least
+      // η_p sqrt(r³ / G msum) min(1/√2, sqrt(η)) (both times; see the WGSL), so most dust pairs stop here
+      const r = Math.sqrt(r2);
+      const mj = hm[h];
+      const mu = G * (mi + mj);
+      if (!(mu > 0)) continue;
+      const pe2 = real || !(budget > 0) ? eta * eta : Math.max(eta * eta, (budget * r) / (mi * mj));
+      if (pe2 * ((r2 * r) / mu) * etaMin >= best2) continue;
+      const pe = Math.sqrt(pe2);
+      let tau = Math.sqrt((r2 * r) / mu) * Math.SQRT1_2;
+      const wx = hvx[h] - vx, wy = hvy[h] - vy, wz = hvz[h] - vz;
+      const dv2 = wx * wx + wy * wy + wz * wz;
+      if (dv2 > 0) {
+        let fb = r / Math.sqrt(dv2);
+        const xe = ((r * dv2) / mu) * pe;
+        if (xe > 1) fb *= Math.sqrt(xe);
+        if (fb < tau) tau = fb;
+      }
+      const st = pe * tau;
+      if (st < best) {
+        best = st;
+        best2 = st * st;
+      }
     }
   }
   return best;
-}
-
-function pairStep(r2, dvx, dvy, dvz, mprod, msum, real, c) {
-  const r = Math.sqrt(r2);
-  let eta = c.eta;
-  if (!real && c.budget > 0) eta = Math.max(eta, Math.sqrt((c.budget * r) / mprod));
-  const mu = c.G * msum;
-  let tau = Infinity;
-  if (mu > 0) tau = Math.sqrt((r2 * r) / mu) * Math.SQRT1_2;
-  const dv2 = dvx * dvx + dvy * dvy + dvz * dvz;
-  if (dv2 > 0) {
-    let fb = r / Math.sqrt(dv2);
-    if (mu > 0) {
-      const xe = ((r * dv2) / mu) * eta;
-      if (xe > 1) fb *= Math.sqrt(xe);
-    }
-    tau = Math.min(tau, fb);
-  }
-  return eta * tau;
 }
 
 // The stats line: the current step, and its share of the largest when shorter.

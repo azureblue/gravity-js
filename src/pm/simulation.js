@@ -1,6 +1,7 @@
 import { loadWGSL, withConsts } from '../wgsl.js';
 import { grownCapacity, copyBodies, appendBodies, makeScratch } from '../append.js';
 import { StepControl } from '../stepcontrol.js';
+import { BodySoftening } from '../bodysoftening.js';
 
 const WG = 256; // workgroup size of the 1D kernels (and threads per FFT line)
 
@@ -13,17 +14,19 @@ const SRC = GPUBufferUsage.COPY_SRC;
 // Exposes the Renderer interface: posBuffers, current, velBuffer, count.
 export class ParticleMeshSimulation {
   static async create(device) {
-    const [source, control] = await Promise.all([
+    const [source, control, soft] = await Promise.all([
       loadWGSL(new URL('./shaders/pm.wgsl', import.meta.url)),
       StepControl.create(device),
+      BodySoftening.create(device),
     ]);
-    return new ParticleMeshSimulation(device, source, control);
+    return new ParticleMeshSimulation(device, source, control, soft);
   }
 
-  constructor(device, source, control) {
+  constructor(device, source, control, soft) {
     this.device = device;
     this.source = source; // shaders/pm.wgsl; specialized per grid size
     this.control = control; // the step (adaptive or fixed) and the sim time (own bodies only)
+    this.soft = soft; // per-body softening of pairs of real bodies (own bodies only)
     this.count = 0;
     this.current = 0;
     this.modules = new Map();
@@ -251,6 +254,8 @@ export class ParticleMeshSimulation {
     const { dt, G, softening, substeps } = opts;
     const eps = this.writeParams({ dt, G, softening });
     this.control.configure(opts);
+    // only the heavy bodies pull directly (the rest through the grid): softening = the kernel's eps
+    this.soft.configure({ ...opts, softening: eps, count: this.count, sources: this.heavy });
     this.encodeGreen(encoder, eps);
     for (let s = 0; s < substeps; s++) {
       const tw = (k) => (s === 0 ? timer?.writes(2 * k, 2 * k + 1) : undefined);
@@ -260,6 +265,7 @@ export class ParticleMeshSimulation {
       const pass = encoder.beginComputePass({ label: 'pm forces', timestampWrites: tw(2) });
       this.control.begin(pass, this.buffers.pos, this.buffers.vel);
       this.dispatch(pass, 'integrate', Math.ceil(this.count / WG));
+      this.soft.encode(pass, this.control.buffer, this.buffers.pos, this.buffers.vel);
       this.control.finish(pass);
       pass.end();
     }

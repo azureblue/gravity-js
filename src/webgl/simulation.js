@@ -5,7 +5,10 @@
 // body's new position and velocity (two render targets). Same physics as the WebGPU
 // all-pairs page: Plummer softening, kick then drift, fixed step.
 
+import { radiusOf } from '../bodysoftening.js';
+
 export const W = 256; // bodies per texture row
+export const REAL_MAX = 64; // real bodies (planets, stars, black holes) with per-body softening
 
 const VS = `#version 300 es
 void main() {
@@ -25,6 +28,12 @@ uniform int rows;      // rows holding bodies
 uniform float eps2;
 uniform float kick;    // G dt
 uniform float dt;
+// Pairs of real bodies are softened by the larger radius × bodySoft (src/bodysoftening.js);
+// the real bodies are listed here (texel index, radius in simulation units).
+uniform int realCount;
+uniform int realIndex[${REAL_MAX}];
+uniform float realRadius[${REAL_MAX}];
+uniform float bodySoft;
 layout(location = 0) out vec4 posOut;
 layout(location = 1) out vec4 velOut;
 void main() {
@@ -45,6 +54,24 @@ void main() {
       float r3 = inversesqrt(dot(d3, d3) + eps2);
       acc += d0 * (q0.w * r0 * r0 * r0) + d1 * (q1.w * r1 * r1 * r1)
            + d2 * (q2.w * r2 * r2 * r2) + d3 * (q3.w * r3 * r3 * r3); // self: d = 0, no force
+    }
+  }
+  if (v.w >= 1.5 && realCount > 1 && bodySoft > 0.0) {
+    // a real body: correct its pairs with the other real bodies (their softening is the larger radius)
+    int self = me.y * ${W} + me.x;
+    float ri = 0.0;
+    for (int k = 0; k < realCount; k++) if (realIndex[k] == self) ri = realRadius[k];
+    for (int k = 0; k < realCount; k++) {
+      int j = realIndex[k];
+      if (j == self) continue;
+      float e = bodySoft * max(ri, realRadius[k]);
+      float e2 = e * e;
+      if (e2 <= eps2) continue;
+      vec4 q = texelFetch(posTex, ivec2(j % ${W}, j / ${W}), 0);
+      vec3 d = q.xyz - p.xyz;
+      float r2 = dot(d, d);
+      float a = inversesqrt(r2 + e2), b = inversesqrt(r2 + eps2);
+      acc += d * (q.w * (a * a * a - b * b * b));
     }
   }
   v.xyz += acc * kick;
@@ -139,7 +166,11 @@ export class WebGLSimulation {
     }
   }
 
-  load(pos, vel) {
+  // units: the scenario's (the radii of real bodies come from their masses in solar masses).
+  load(pos, vel, units) {
+    this.units = units;
+    this.real = [];
+    this.noteReal(0, pos, vel);
     const n = pos.length / 4;
     this.allocate(Math.max(WebGLSimulation.rowsFor(n), 4));
     this.count = n;
@@ -172,8 +203,17 @@ export class WebGLSimulation {
         gl.deleteFramebuffer(st.fb);
       }
     }
+    this.noteReal(this.count, pos, vel);
     this.write(this.count, pos, vel);
     this.count += k;
+  }
+
+  // Lists the real bodies among bodies [first, ...) for the per-body softening (at most REAL_MAX).
+  noteReal(first, pos, vel) {
+    for (let i = 0; i < pos.length / 4 && this.real.length < REAL_MAX; i++) {
+      const r = radiusOf(pos, vel, i, this.units);
+      if (r > 0) this.real.push([first + i, r]);
+    }
   }
 
   get rows() {
@@ -184,7 +224,7 @@ export class WebGLSimulation {
     return this.states[this.current];
   }
 
-  step({ dt, G, softening, substeps }) {
+  step({ dt, G, softening, substeps, bodySoftening = 0 }) {
     const gl = this.gl;
     if (this.count === 0) {
       this.time += dt * substeps;
@@ -200,6 +240,12 @@ export class WebGLSimulation {
     gl.uniform1f(u.eps2, Math.max(softening * softening, 1e-12));
     gl.uniform1f(u.kick, G * dt);
     gl.uniform1f(u.dt, dt);
+    gl.uniform1f(u.bodySoft, bodySoftening);
+    gl.uniform1i(u.realCount, this.real.length);
+    if (this.real.length) {
+      gl.uniform1iv(u['realIndex[0]'], this.real.map((r) => r[0]));
+      gl.uniform1fv(u['realRadius[0]'], this.real.map((r) => r[1]));
+    }
     gl.viewport(0, 0, W, this.rows);
     for (let s = 0; s < substeps; s++) {
       const src = this.states[this.current], dst = this.states[1 - this.current];

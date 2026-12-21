@@ -78,6 +78,9 @@ export const Settings = {
     physics: {
         // gravitational constant; the slider starts here (the scenarios are made for 1)
         G: 1,
+        // pairs of planets, stars and black holes are softened by the larger body's radius times this (the
+        // "Body softening ×" slider; never less than the page's softening, which all other pairs use); 0: off
+        bodySoftening: 1,
     },
 
     display: {

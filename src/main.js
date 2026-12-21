@@ -82,7 +82,7 @@ async function init() {
   presetSel.value = ui.preset;
   selectValue($('count'), ui.count);
 
-  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), budget: (v) => `${v} ms` , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), budget: (v) => `${v} ms` , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -100,7 +100,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'budget', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'budget', 'softening', 'bodySoftening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   function reset({ fromPreset = true } = {}) {
@@ -283,7 +283,7 @@ async function init() {
     if (steps > 0) {
       sim.step(
         encoder,
-        { dt: ui.dt, eta: ui.eta, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, substeps: steps, heavyOnly: ui.heavyOnly },
+        { dt: ui.dt, eta: ui.eta, adaptive: ui.adaptive, bodySoftening: ui.bodySoftening, units, G: ui.G, softening: ui.softening, substeps: steps, heavyOnly: ui.heavyOnly },
         timer.writes(0, 1),
       );
       sim.control.request(encoder);

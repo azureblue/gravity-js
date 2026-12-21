@@ -47,6 +47,15 @@ with. The solver pages (all but the two adaptive ones) now have **Adaptive step*
 - Two suns on an e = 0.9 orbit with pericenter 0.01 or 0.001 AU (solar softening): the fixed step ends the
   orbit with 9–12 times the energy, the adaptive step within 1% (all-pairs, Barnes–Hut and particle-mesh).
 
+**Per-body softening** ("Body soft. ×", `physics.bodySoftening`, `src/bodysoftening.js`): a pair of
+real bodies (planets, stars, black holes) is softened by the larger body's radius times the slider, never
+less than Softening; all other pairs keep Softening. Gravity does weaken inside a body, so two suns passing
+through each other pull like overlapping spheres, and the adaptive step during such a pass is bounded by
+the bodies' sizes instead of collapsing. The solvers compute every pair with Softening; a small pass after
+each step corrects the few real-real pairs (both bodies of a pair, so momentum is conserved), so the force
+kernels are unchanged. The radii are the ones the renderer draws (`src/shaders/bodies.wgsl`, twin
+`src/bodies.js`). Not on the adaptive (hierarchical) pages yet.
+
 The adaptive (hierarchical) pages remain the accurate option: there only the bodies in the pass take short
 steps, and energy is conserved far better over long runs. Settings: `timeStep` in `src/settings.js`.
 

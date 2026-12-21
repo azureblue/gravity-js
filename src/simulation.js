@@ -1,6 +1,7 @@
 import { loadWGSL, withConsts } from './wgsl.js';
 import { grownCapacity, copyBodies, appendBodies, makeScratch } from './append.js';
 import { StepControl } from './stepcontrol.js';
+import { BodySoftening } from './bodysoftening.js';
 
 // Owns the body buffers and the gravity compute pipeline.
 // Positions are ping-ponged (every invocation reads all positions, so we can't
@@ -8,17 +9,19 @@ import { StepControl } from './stepcontrol.js';
 // and are updated in place.
 export class Simulation {
   static async create(device) {
-    const [source, control] = await Promise.all([
+    const [source, control, soft] = await Promise.all([
       loadWGSL(new URL('./shaders/allpairs.wgsl', import.meta.url)),
       StepControl.create(device),
+      BodySoftening.create(device),
     ]);
-    return new Simulation(device, source, control);
+    return new Simulation(device, source, control, soft);
   }
 
-  constructor(device, source, control) {
+  constructor(device, source, control, soft) {
     this.device = device;
     this.source = source;
     this.control = control; // the step (adaptive or fixed) and the sim time
+    this.soft = soft; // per-body softening of pairs of real bodies
     this.count = 0;
     this.heavy = 0; // number of bodies (stored first) that attract in "heavy only" mode
     this.current = 0; // index of the position buffer holding the latest state
@@ -153,6 +156,7 @@ export class Simulation {
   step(encoder, opts, timestampWrites) {
     const { G, softening, substeps, heavyOnly } = opts;
     this.control.configure(opts);
+    this.soft.configure({ ...opts, count: this.count, sources: this.sources(heavyOnly) });
     this.paramsF32[1] = G;
     this.paramsF32[2] = Math.max(softening * softening, 1e-12);
     this.paramsU32[3] = this.count;
@@ -166,6 +170,7 @@ export class Simulation {
       pass.setPipeline(this.pipeline);
       pass.setBindGroup(0, this.bindGroups[this.current]);
       pass.dispatchWorkgroups(workgroups);
+      this.soft.encode(pass, this.control.buffer, this.posBuffers[1 - this.current], this.velBuffer);
       this.control.finish(pass);
       this.current = 1 - this.current;
     }

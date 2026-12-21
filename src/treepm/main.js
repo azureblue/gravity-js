@@ -87,7 +87,7 @@ async function init() {
   presetSel.value = ui.preset;
   selectValue($('count'), ui.count);
 
-  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), budget: (v) => `${v} ms`, theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), budget: (v) => `${v} ms`, theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -105,7 +105,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'budget', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'budget', 'theta', 'softening', 'bodySoftening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   function reset({ fromPreset = true } = {}) {
@@ -244,7 +244,7 @@ async function init() {
     if (steps > 0) {
       const pick = tuner.next();
       tag = pick.tag;
-      sim.step(encoder, { dt: ui.dt, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, leafSize: pick.config.leafSize }, timer);
+      sim.step(encoder, { dt: ui.dt, bodySoftening: ui.bodySoftening, units, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, leafSize: pick.config.leafSize }, timer);
       sim.control.request(encoder);
       stepsSinceStats += steps;
       if (wantStats) statsRequested = sim.requestStats(encoder);

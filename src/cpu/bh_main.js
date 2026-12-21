@@ -17,6 +17,7 @@ import { Autotuner } from '../autotune.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
 import { CpuStepControl, bindAdaptive, formatStep } from '../stepcontrol.js';
+import { correctCpu } from '../bodysoftening.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -98,7 +99,7 @@ async function init() {
   selectValue($('count'), ui.count);
   for (let t = 1; t <= cores; t++) $('threads').add(new Option(String(t), String(t), false, t === ui.threads));
 
-  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -116,7 +117,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'theta', 'softening', 'bodySoftening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Simulation state (CPU side) ----------
@@ -283,13 +284,14 @@ async function init() {
     const gen = generation;
     const t0 = performance.now();
     const { config, tag } = tuner.next();
-    control.configure(ui);
+    control.configure({ ...ui, units });
     if (shared) {
       const stepN = n;
       const { dt, kick } = control.next(shared.posView(), shared.velView(), stepN);
       shared.step({ theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group, kick: ui.G * kick, dt })
         .then(async (r) => {
           if (gen !== generation) return;
+          correctCpu(shared.posView(), shared.velView(), stepN, { ...ui, units, dt, kick }); // pairs of real bodies
           tuner.record(tag, r.buildMs + r.forceMs);
           finishStep(t0, r.buildMs, r.forceMs, r.interactions / stepN, r.threads);
           if (pending.length) await applyPending();
@@ -319,6 +321,7 @@ async function init() {
         b = Math.max(b, r.buildMs);
         f = Math.max(f, r.forceMs);
       }
+      correctCpu(pos, vel, stepN, { ...ui, units, dt, kick: kickDt }); // pairs of real bodies: their radii
       tuner.record(tag, b + f);
       finishStep(t0, b, f, inter / stepN, work.length);
       inFlight = false;

@@ -2,6 +2,7 @@ import { WG, FORCE_WG, RADIX_BITS, RADIX_PASSES, NODE_ATOMIC_STRIDE, SORT_BLOCK,
 import { loadWGSL, withConsts } from '../wgsl.js';
 import { grownCapacity, copyBodies, appendBodies } from '../append.js';
 import { StepControl } from '../stepcontrol.js';
+import { BodySoftening } from '../bodysoftening.js';
 
 // Kernel name -> shaders/ file.
 const KERNELS = {
@@ -29,18 +30,20 @@ const SRC = GPUBufferUsage.COPY_SRC;
 // Exposes the same surface the Renderer needs: posBuffers, current, velBuffer, count.
 export class BarnesHutSimulation {
   static async create(device) {
-    const [entries, control] = await Promise.all([
+    const [entries, control, soft] = await Promise.all([
       Promise.all(Object.entries(KERNELS).map(async ([name, file]) =>
         [name, await loadWGSL(new URL(`./shaders/${file}`, import.meta.url))])),
       StepControl.create(device),
+      BodySoftening.create(device),
     ]);
-    return new BarnesHutSimulation(device, Object.fromEntries(entries), control);
+    return new BarnesHutSimulation(device, Object.fromEntries(entries), control, soft);
   }
 
   // code: kernel name -> WGSL source (see create()).
-  constructor(device, code, control) {
+  constructor(device, code, control, soft) {
     this.device = device;
     this.control = control; // the step (adaptive or fixed) and the sim time
+    this.soft = soft; // per-body softening of pairs of real bodies
     this.count = 0;
     this.current = 0;
 
@@ -237,6 +240,7 @@ export class BarnesHutSimulation {
     const n = this.count;
     this.writeParams({ dt, G, softening, theta, leafSize });
     this.control.configure(opts);
+    this.soft.configure({ ...opts, count: n });
     encoder.clearBuffer(this.counterBuffer);
     for (let s = 0; s < substeps; s++) {
       this.clearTreeScratch(encoder);
@@ -252,6 +256,7 @@ export class BarnesHutSimulation {
       force.setPipeline(this.p[kind]);
       force.setBindGroup(0, this.bg[kind]);
       force.dispatchWorkgroups(Math.ceil(n / FORCE_WG));
+      this.soft.encode(force, this.control.buffer, this.buffers.posA, this.buffers.velA);
       this.control.finish(force);
       force.end();
     }

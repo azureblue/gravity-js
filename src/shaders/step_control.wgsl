@@ -31,6 +31,8 @@
 //
 // The sim time is kept as a float pair (hi + lo, ~48 bits): a step can be 10^-6 of it.
 
+#include "bodies.wgsl"
+
 const REAL: f32 = 2.0; // vel.w (type) of planets, stars and black holes
 const INF_BITS: u32 = 0x7f7fffffu; // the largest f32: "none" (WGSL has no infinity)
 
@@ -52,7 +54,7 @@ struct Clock {
   dtMin: f32,
   eta: f32,
   budget: f32,      // energyAcc · M² / R (0: every pair uses η)
-  _w: f32,
+  bodySoft: f32,    // body softening × (body_softening.wgsl): pairs of real bodies are softened by their radii
   heavyMass: f32,   // the heavy list's threshold (see the top)
   G: f32,
   eps2: f32,
@@ -60,6 +62,10 @@ struct Clock {
   adaptive: u32,
   growth: f32,
   _c: u32,
+  massUnit: f32,    // solar masses per mass unit
+  lengthAU: f32,    // AU per length unit
+  _d: u32,
+  _e: u32,
 };
 
 struct Heavy {
@@ -123,9 +129,16 @@ fn pairs(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id
         let h = heavy[j];
         let d = h.pos.xyz - p.xyz;
         let d2 = dot(d, d);
-        let r2 = d2 + clock.eps2;
+        let real = vi.w >= REAL && h.vel.w >= REAL;
+        var eps2 = clock.eps2;
+        if (real && clock.bodySoft > 0.0) {
+          // a pair of real bodies is softened by the larger radius (body_softening.wgsl)
+          let e = clock.bodySoft * max(bodyRadiusAU(bodyKind(vi.w), mi * clock.massUnit),
+                                       bodyRadiusAU(bodyKind(h.vel.w), h.pos.w * clock.massUnit)) / clock.lengthAU;
+          eps2 = max(eps2, e * e);
+        }
+        let r2 = d2 + eps2;
         if (d2 > 0.0) { // d2 = 0: itself
-          let real = vi.w >= REAL && h.vel.w >= REAL;
           best = min(best, pairStep(d, h.vel.xyz - v, mi * h.pos.w, mi + h.pos.w, r2, real));
         }
       }

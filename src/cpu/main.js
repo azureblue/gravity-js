@@ -17,6 +17,7 @@ import { grownCapacity } from '../append.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
 import { CpuStepControl, bindAdaptive, formatStep } from '../stepcontrol.js';
+import { correctCpu } from '../bodysoftening.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -86,7 +87,7 @@ async function init() {
   selectValue($('count'), ui.count);
   for (let t = 1; t <= cores; t++) $('threads').add(new Option(String(t), String(t), false, t === ui.threads));
 
-  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -104,7 +105,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'softening', 'bodySoftening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Simulation state (CPU side) ----------
@@ -232,7 +233,7 @@ async function init() {
     inFlight = true;
     const gen = generation;
     const t0 = performance.now();
-    control.configure(ui);
+    control.configure({ ...ui, units });
     const { dt, kick } = control.next(pos, vel, n);
     // The kernel kicks by G dt: a kick of `kick` with a drift of `dt` is G kick / dt.
     const base = { type: 'step', pos, n, dt, G: (ui.G * kick) / dt, eps2: Math.max(ui.softening ** 2, 1e-12) };
@@ -245,6 +246,7 @@ async function init() {
           pos.set(r.pos, 4 * r.first); // `pos` may have grown meanwhile: same indices
           vel.set(r.vel, 4 * r.first);
         }
+        correctCpu(pos, vel, base.n, { ...ui, units, dt, kick }); // pairs of real bodies: their radii
         const ms = performance.now() - t0;
         stepMs = stepMs ? stepMs + 0.1 * (ms - stepMs) : ms;
         lastThreads = work.length;

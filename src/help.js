@@ -50,6 +50,10 @@ const CONTROLS = {
   softening: 'Smooths gravity at very short distances: bodies closer than this pull less than 1/r² would say. '
     + 'Without it two point masses could pass arbitrarily close and get infinite pulls. '
     + 'Galaxies use a large value (a particle stands for many stars); the solar system a tiny one (~1500 km). Log scale.',
+  bodySoftening: 'Softening of pairs of real bodies (planets, stars, black holes): such a pair is softened by the '
+    + 'larger body\'s radius times this (never less than Softening). Gravity really weakens inside a body, so two suns '
+    + 'passing through each other pull like overlapping spheres instead of point masses, and close passes don\'t slow '
+    + 'the simulation below what the bodies\' sizes allow. Other pairs (particles, debris) use Softening. 0: off.',
   G: 'The strength of gravity. The scenarios are made for 1; more makes everything orbit faster (and fall together).',
   brightness: 'How bright each body is drawn.',
   size: 'How large bodies are drawn, in pixels (at least).',
