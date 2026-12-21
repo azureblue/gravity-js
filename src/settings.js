@@ -34,8 +34,8 @@ export const Settings = {
             speedScale: 3.0,
             // adaptive page: η, each pair's step as a fraction of its free-fall or fly-by time
             eta: 0.05,
-            // what the numbers mean (src/units.js): galactic (10 kpc, 5e10 Suns), solar (1 AU, 1 Sun),
-            // cluster (10 pc, 1e5 Suns)
+            // what the numbers mean (src/units.js): galactic (10 kpc, 50 Myr), solar (1 AU, 1 Sun),
+            // cluster (10 pc, 1 Myr)
             units: "galactic",
         },
         collision: { dt: 0.002, softening: 0.02, halfHeight: 3.2, speedScale: 1.6, eta: 0.05, units: "galactic" },

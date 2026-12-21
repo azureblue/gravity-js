@@ -5,12 +5,13 @@ const G = 6.6743e-11;             // m^3 kg^-1 s^-2
 const SUN = 1.98841e30;           // kg
 const AU = 1.495978707e11;        // m
 const PC = 3.0856775814913673e16; // m
-const LY = 9.4607304725808e15;    // m
 const YEAR = 365.25 * 86400;      // s (Julian)
 const EARTH = 3.0035e-6, JUPITER = 9.5479e-4, MOON = 3.6943e-8; // solar masses
 
-function system(name, lengthM, massSun) {
-  const time = Math.sqrt(lengthM ** 3 / (G * massSun * SUN)); // s
+// A unit system from its length and either its mass or its time (the third follows).
+function system(name, lengthM, { massSun, timeS }) {
+  if (timeS !== undefined) massSun = lengthM ** 3 / (G * timeS * timeS) / SUN;
+  const time = timeS ?? Math.sqrt(lengthM ** 3 / (G * massSun * SUN)); // s
   return {
     name,
     length: lengthM,          // m per length unit
@@ -22,19 +23,20 @@ function system(name, lengthM, massSun) {
 }
 
 export const UNITS = {
-  // planetary systems: 1 AU, 1 Sun (one time unit is 1/2π year, ~58 days)
-  solar: system('solar', AU, 1),
-  // galaxies: 10 kpc, 5e10 Suns (one time unit ~67 Myr, speeds ~150 km/s per unit)
-  galactic: system('galactic', 10e3 * PC, 5e10),
-  // star-forming clouds and clusters: 10 pc, 1e5 Suns (one time unit ~1.5 Myr)
-  cluster: system('cluster', 10 * PC, 1e5),
+  // planetary systems: 1 AU, 1 Sun (one time unit is 1/2π year, ~58 days; the Sun
+  // being 1 matters more here than a round time)
+  solar: system('solar', AU, { massSun: 1 }),
+  // galaxies: 10 kpc, 50 Myr (so 8.9e10 Suns, ~196 km/s per velocity unit)
+  galactic: system('galactic', 10e3 * PC, { timeS: 50e6 * YEAR }),
+  // star-forming clouds and clusters: 10 pc, 1 Myr (so 2.2e5 Suns, ~9.8 km/s)
+  cluster: system('cluster', 10 * PC, { timeS: 1e6 * YEAR }),
 };
 
 const num = (v) => {
   const a = Math.abs(v);
   if (a === 0) return '0';
   if (a >= 1e5 || a < 1e-3) return v.toExponential(2).replace('e+', 'e').replace('e-', 'e−');
-  return a >= 100 ? v.toFixed(0) : v.toPrecision(3);
+  return a >= 100 ? v.toFixed(0) : String(Number(v.toPrecision(3))); // 50, not 50.0
 };
 
 // A length in simulation units, in the most readable unit.
@@ -46,8 +48,7 @@ export function formatLength(x, u) {
 // The unit a length of `m` meters reads best in: [meters per unit, name].
 function lengthUnit(m) {
   if (m < 1e8) return [1e3, 'km'];
-  if (m < 0.05 * LY) return [AU, 'AU'];
-  if (m < PC) return [LY, 'ly'];
+  if (m < 0.01 * PC) return [AU, 'AU'];
   if (m < 1e3 * PC) return [PC, 'pc'];
   return [1e3 * PC, 'kpc'];
 }
