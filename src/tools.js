@@ -109,6 +109,8 @@ const CSS = `
 #tools input[type=range] { width: 100%; accent-color: #8ab4ff; }
 #tools select { background: #262a36; color: #eee; border: 1px solid #3a3f4e; border-radius: 4px; padding: 2px 4px; font: inherit; min-width: 0; width: 100%; }
 #tools .hint { color: #778; margin-top: 6px; }
+#tools .note { color: #e8b86a; margin-top: 6px; }
+#tools .note:empty { display: none; }
 #tools .massinfo { display: flex; align-items: center; gap: 4px; margin: -2px 0 6px 0; color: #9ab; }
 #tools .massinfo button { background: #262a36; color: #ddd; border: 1px solid #3a3f4e; border-radius: 4px;
   padding: 0 5px; font: 13px/18px system-ui, sans-serif; cursor: pointer; }
@@ -157,8 +159,11 @@ export class Toolset {
   // onAdd(pos, vel): add bodies; onViewChange(): the camera moved (e.g. clear trails);
   // softening(): current softening (galaxy disks are set up with it).
   // units(): the scenario's units (src/units.js) for converting and showing values.
-  constructor({ canvas, camera, onAdd, onViewChange = () => {}, softening = () => 0.02, units = () => UNITS.solar }) {
+  // note(tool, mass): a warning to show under the tool's rows, or '' (mass: of the bodies the tool adds, in
+  // simulation units; the galaxy tool: its disk particles).
+  constructor({ canvas, camera, onAdd, onViewChange = () => {}, softening = () => 0.02, units = () => UNITS.solar, note = () => '' }) {
     this.units = units;
+    this.note = note;
     this.canvas = canvas;
     this.camera = camera;
     this.onAdd = onAdd;
@@ -210,6 +215,9 @@ export class Toolset {
     panel.appendChild(bar);
     this.paramBox = document.createElement('div');
     panel.appendChild(this.paramBox);
+    this.noteBox = document.createElement('div');
+    this.noteBox.className = 'note';
+    panel.appendChild(this.noteBox);
     this.hint = document.createElement('div');
     this.hint.className = 'hint';
     panel.appendChild(this.hint);
@@ -463,6 +471,14 @@ export class Toolset {
     this.onAdd(pos, vel);
   }
 
+  // Mass (simulation units) of the bodies the current tool adds; the galaxy tool: a disk particle's.
+  addedMass() {
+    if (this.tool === 'body') return this.param('body', 'mass') / this.units().mass;
+    if (this.tool === 'brush') return this.param('brush', 'mass') / this.units().mass;
+    if (this.tool === 'galaxy') return this.param('galaxy', 'diskMass') / Math.max(this.param('galaxy', 'count'), 1);
+    return 0;
+  }
+
   // ---------- per frame: brush emission and overlay ----------
   // The next frame is requested first, and painting and drawing can't stop the
   // loop: an exception in either (say, from the page's onAdd) used to end it
@@ -475,6 +491,12 @@ export class Toolset {
       if (this.action?.kind === 'brush' && this.pointer) this.paint(dt);
     } catch (e) {
       console.error('brush:', e);
+    }
+    try {
+      const text = this.note(this.tool, this.addedMass()) || '';
+      if (text !== this.noteBox.textContent) this.noteBox.textContent = text;
+    } catch (e) {
+      console.error('note:', e);
     }
     // The scenario (and with it the units the rows are shown in) may have changed.
     if (this.units() !== this.shownUnits) {

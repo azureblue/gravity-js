@@ -224,6 +224,10 @@ async function init() {
     onViewChange: () => (renderer.clearNextFrame = true),
     softening: () => ui.softening,
     units: () => units,
+    note: (tool, mass) =>
+      ui.heavyOnly && tool !== 'navigate' && !isHeavy(mass)
+        ? `Gravity is "Heavy only": ${tool === 'galaxy' ? "this galaxy's disk particles" : 'bodies this light'} will feel the heavy bodies but attract nothing, not even each other. Switch Gravity to "All pairs" to make them attract.`
+        : '',
   });
 
   // ---------- Main loop ----------

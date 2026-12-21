@@ -282,6 +282,7 @@ compute vs. render, using timestamp queries.
   10 pc and 1 Myr (2.2×10⁵ Suns). Times, lengths, speeds and masses are shown in them, with a scale bar;
   the tools' masses are real (a Sun weighs a Sun in any scenario).
 - `src/nav.js`: the Simulation drop-down (switches page, keeping the scenario and the URL's settings).
+- `src/help.js`: the panel's tooltips (every control, button and stats line; texts that differ by page are keyed by page).
 - `src/presets.js`: initial conditions (G = 1).
 - `src/timer.js`: GPU timestamp-query timing.
 - `src/bh/`: Barnes–Hut simulation, kernels and page script (reuses the renderer, camera, presets, timer).

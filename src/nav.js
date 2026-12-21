@@ -1,3 +1,4 @@
+import './help.js'; // tooltips for the panel
 // The "Simulation" drop-down at the top of every page's panel: switches to
 // another page (solver), keeping the URL's settings and the current scenario.
 const PAGES = [
