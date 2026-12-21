@@ -30,7 +30,6 @@
   summary { cursor: pointer; }
   #gpu { color: #778; margin-top: 4px; }
   #gpu.warn { color: #f99; }
-  #nav { margin: -4px 0 8px; } #nav a { color: #8ab4ff; text-decoration: none; }
   #help { margin-top: 6px; color: #778; }
   #error { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
     text-align: center; padding: 40px; font-size: 15px; color: #f99; }
@@ -41,7 +40,7 @@
 
 <div id="panel">
   <h1>Barnes–Hut on the CPU · WebAssembly</h1>
-  <div id="nav"><a href="index.html">all-pairs</a> · <a href="bh.html">Barnes–Hut</a> · <a href="pm.html">Particle-mesh</a> · <a href="treepm.html">TreePM</a> · <a href="cpu.html">CPU all-pairs</a> · <a href="cpu-hhs.html">CPU adaptive</a> · <a href="hhs.html">GPU adaptive</a></div>
+  <div class="row two"><label for="sim" title="The solver: switches page, keeping the scenario and the URL's settings">Simulation</label><select id="sim"></select></div>
   <div class="row two"><label for="preset">Scenario</label><select id="preset"></select></div>
   <div class="row two"><label for="count">Bodies</label>
     <select id="count">
@@ -71,6 +70,7 @@
 </div>
 
 <div id="error"></div>
+<script type="module" src="src/nav.js"></script>
 <script type="module" src="src/cpu/bh_main.js"></script>
 </body>
 </html>

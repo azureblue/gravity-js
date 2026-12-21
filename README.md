@@ -249,6 +249,7 @@ compute vs. render, using timestamp queries.
 - `src/renderer.js`: additive particles into an `rgba16float` target, then tonemapped to the canvas.
 - `src/camera2d.js`: orthographic pan/zoom camera.
 - `src/settings.js`: all tunable values, with URL overrides.
+- `src/nav.js`: the Simulation drop-down (switches page, keeping the scenario and the URL's settings).
 - `src/presets.js`: initial conditions (G = 1).
 - `src/timer.js`: GPU timestamp-query timing.
 - `src/bh/`: Barnes–Hut simulation, kernels and page script (reuses the renderer, camera, presets, timer).
