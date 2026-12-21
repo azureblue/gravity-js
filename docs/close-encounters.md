@@ -244,17 +244,59 @@ after 10⁴) and a q = 0.001 pass ends at 10⁻³; at **0.01** the orbit's error
 are, the skip removes almost all pair steps.) With the grouped walk, test 7 (cluster, trees at every
 level) improved from 1.4×10⁻³ to 4.6×10⁻⁴; tests 1–6 are unchanged.
 
+### Step 3: in the browser (`cpu-hhs.html`)
+
+- **Build.** `src/cpu/hhs_wasm.cpp` → `hhs.wasm` (same headers, freestanding clang, SIMD128), in a Web
+  Worker that owns the bodies; the page draws the float copies each batch of steps returns. Fixed steps
+  stay selectable; η has per-scenario defaults (galaxies 0.05, the solar system 0.01).
+- **Mixed precision** (`Integrator<State, Force>`): positions and velocities in double (bodies far from
+  the origin; many tiny kicks at deep levels), trees in float (twice the SIMD width), direct sums and the
+  per-level acceleration/step arrays in double. Each level gathers its set relative to its first member,
+  so separations keep full precision. With double state the WebAssembly build matches the native double
+  tests; float trees run at about half the time of double trees.
+- **Tree bug (all CPU trees).** A one-body leaf has crit 0, and its center of mass (m·x/m) can round one
+  ulp away from the body, which then counted its own leaf as a far mass. In float at 20 AU an ulp is
+  2×10⁻⁶; with softening 10⁻⁵ Uranus got a speed of 57 in one kick and the solar system blew up. Nodes
+  whose box overlaps the target (group) are never accepted now, and centers of mass are clamped into the
+  box (also in `src/cpu/bh.cpp`; the GPU walks evaluate single-body leaves directly and are not affected).
+  `1e300` constants became `1e30` (infinite in float; inf × 0 = NaN).
+- **Slow-on-fast kicks without subtraction.** The paper kicks a fast body with (set force) − (fast-set
+  force). For a tight fast pair those are two huge, nearly equal numbers, and any difference in how they
+  were computed (a tree's multipoles vs exact sums, float positions that can't resolve the pair) stays
+  as a spurious force multiplied by the coarse level's step. Now the fast members' pull from the slow
+  members is computed directly: direct sums over slow sources, or the set's tree with the fast members'
+  masses zeroed, walked only by the (unchanged, aligned) groups that hold fast members. This also
+  removes the fast-set force computation at every level.
+
+| Plummer cluster (test 7), trees at every level | subtraction | slow-on-fast |
+|---|---|---|
+| double | 4.4×10⁻⁴ | 9×10⁻⁵ |
+| float trees | 2.6×10⁻³ (3×10⁻² before the per-level arrays were double) | 9×10⁻⁵ |
+
+  On galaxies, the collision and the protoplanetary disk the two are equal within the run-to-run scatter
+  (geometric means over 6 seeds); single runs differ by up to 10× either way, so comparisons here use
+  several seeds. Two variants were tried and dropped: groups made of consecutive fast bodies only (forces
+  jump as the fast set changes: 30% worse on the collision), and the full tree with each far node's
+  fast part subtracted as a monopole (no better, more work).
+
+  **Open: test 8** (two suns passing 3 units outside a 20000-body galaxy). The suns' orbit energy
+  changes by 3.0×10⁻⁴ (double) / 4.0×10⁻⁴ (float trees) with slow-on-fast kicks, 3.1×10⁻⁵ / 1.6×10⁻⁴
+  with the subtraction, 3.7–4.2×10⁻⁴ with fixed steps. The galaxy's tide changes that energy physically
+  (~0.1% of the pair's mutual pull), so this is only an error relative to a reference: a run with
+  η = 0.01, θ = 0.2 will tell which is right.
+
 ### Next steps
 
-2. (rest) The WebAssembly / Web Worker version of the integrator for the CPU pages (float, SIMD128: twice
-   the vector width of the native double build).
+2. (rest) Several threads for the browser version (sets are independent below the top level; the top
+   level's tree walk splits by groups as on the CPU Barnes–Hut page). Reuse the top level's Morton order
+   between the full and the slow-on-fast tree (same positions, only masses differ).
 3. GPU: the outer level with the existing solvers; fast subsystems compacted (prefix sums), small ones
    integrated in one workgroup relative to their center of mass (float32 precision), large ones through
    the normal kernels.
 4. Particle-mesh and TreePM: long-range force on the outer step only.
 5. Collisions: bodies merge when they overlap (radius from mass and type), conserving mass, momentum and
    center of mass. This also bounds how deep the recursion can go (two suns can't pass at 10⁻⁴ AU).
-6. Keep the fixed-step integrator selectable for comparison.
+6. ~~Keep the fixed-step integrator selectable for comparison.~~ (done on `cpu-hhs.html`)
 
 ## Sources
 

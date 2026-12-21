@@ -56,6 +56,46 @@ int main() {
                 dax[i] += dx * s; day[i] += dy * s;
                 dtau[i] = std::min(dtau[i], hhs::pairStep(b, p, i, j));
             }
+        // 3. slow-on-fast (fast members' masses zeroed, only their groups walk):
+        //    fast = the bodies with exact step < 0.001, as the integrator would split.
+        {
+            p.groupSize = 32;
+            std::vector<unsigned char> fast(n);
+            std::vector<double> m0(m);
+            int nf = 0;
+            for (int i = 0; i < n; i++) { fast[i] = dtau[i] < 0.001; nf += fast[i]; if (fast[i]) m0[i] = 0; }
+            hhs::Bodies<double> b0{uint(n), x.data(), y.data(), z.data(), vx.data(), vy.data(), vz.data(), m0.data()};
+            std::vector<double> ax(n), ay(n), az(n), tau(n);
+            const auto t0 = std::chrono::steady_clock::now();
+            const double inter = hhs::Tree<double>::compute(b0, p, set.data(), n, 0.5, 8, ar, ax.data(), ay.data(), az.data(), tau.data(), 0, fast.data());
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            double num = 0, den = 0, denFull = 0, worst = 0;
+            for (int i = 0; i < n; i++) {
+                if (!fast[i]) continue;
+                double ex = 0, ey = 0;
+                for (int j = 0; j < n; j++) if (!fast[j]) {
+                    const double dx = x[j] - x[i], dy = y[j] - y[i], r2 = dx * dx + dy * dy + p.eps2, s = m[j] / (r2 * std::sqrt(r2));
+                    ex += dx * s; ey += dy * s;
+                }
+                const double e2 = std::pow(ax[i] - ex, 2) + std::pow(ay[i] - ey, 2);
+                num += e2; den += ex * ex + ey * ey; denFull += dax[i] * dax[i] + day[i] * day[i];
+                worst = std::max(worst, std::sqrt(e2 / (ex * ex + ey * ey)));
+            }
+            // isolation: (a) targets only, no zeroed masses, vs the full direct force
+            {
+                std::vector<double> bx(n), by(n), bz(n), bt(n);
+                hhs::Tree<double>::compute(b, p, set.data(), n, 0.5, 8, ar, bx.data(), by.data(), bz.data(), bt.data(), 0, fast.data());
+                double nu = 0, de = 0;
+                for (int i = 0; i < n; i++) if (fast[i]) { nu += std::pow(bx[i] - dax[i], 2) + std::pow(by[i] - day[i], 2); de += dax[i] * dax[i] + day[i] * day[i]; }
+                std::printf("   (a) fast targets only, masses kept: rms error %.2e of the full force\n", std::sqrt(nu / de));
+                hhs::Tree<double>::compute(b0, p, set.data(), n, 0.5, 8, ar, bx.data(), by.data(), bz.data(), bt.data(), 0);
+                nu = 0;
+                for (int i = 0; i < n; i++) if (fast[i]) nu += std::pow(bx[i] - ax[i], 2) + std::pow(by[i] - ay[i], 2);
+                std::printf("   (b) masses zeroed, all targets: differs from the masked walk by %.2e (rms, of the slow-only force)\n", std::sqrt(nu / den));
+            }
+            std::printf("n = %5d, slow-on-fast (%d fast): rms error %.2e of the slow-only force (worst %.2e), %.2e of the full force, %6.1f ms, %.3g interactions\n",
+                        n, nf, std::sqrt(num / den), worst, std::sqrt(num / denFull), ms, inter);
+        }
         for (uint group : {1u, 32u}) {
             p.groupSize = group;
             std::vector<double> ax(n), ay(n), az(n), tau(n);

@@ -52,13 +52,16 @@ public:
     // order (ax[k] for body set[k]). Pair steps only matter below `tauNeed` (the
     // integrator only asks whether a body is faster than its level's dt): a
     // body's tau is exact if it is below tauNeed, otherwise some value >= tauNeed
-    // (tauNeed = 0: no steps at all). Returns interactions computed.
+    // (tauNeed = 0: no steps at all).
+    // With `targets` (flags in set order), only flagged members get results.
+    // Returns interactions computed.
     static double compute(const Bodies<Real>& b, const Params<Real>& p, const uint* set, uint n, Real theta,
-                          uint leafSize, Arena& arena, Real* ax, Real* ay, Real* az, Real* tau, Real tauNeed) {
+                          uint leafSize, Arena& arena, Real* ax, Real* ay, Real* az, Real* tau, Real tauNeed,
+                          const unsigned char* targets = nullptr) {
         const unsigned long mark = arena.mark();
         Tree t;
         t.build(b, set, n, leafSize, theta, arena);
-        const double inter = p.groupSize > 1 ? t.walkGroups(p, ax, ay, az, tau, arena, tauNeed) : t.walk(b, p, set, ax, ay, az, tau);
+        const double inter = p.groupSize > 1 || targets ? t.walkGroups(p, ax, ay, az, tau, arena, tauNeed, targets) : t.walk(b, p, set, ax, ay, az, tau);
         arena.release(mark);
         return inter;
     }
@@ -199,19 +202,37 @@ private:
     // interaction list, evaluated with the group's bodies in the inner loop:
     // contiguous arrays and no reduction across iterations, so compilers
     // vectorize it (SSE/AVX natively, SIMD128 in WebAssembly) without fast-math.
-    double walkGroups(const Params<Real>& p, Real* ax, Real* ay, Real* az, Real* tau, Arena& arena, Real tauNeed) {
+    double walkGroups(const Params<Real>& p, Real* ax, Real* ay, Real* az, Real* tau, Arena& arena, Real tauNeed,
+                      const unsigned char* targets) {
         const unsigned long mark = arena.mark();
+        // Groups: the same aligned runs of sorted (Morton) bodies as for all targets
+        // (compact, and stable as the targets change: forces that jump with the
+        // grouping cost energy); with `targets`, only groups that hold one.
+        const uint G = p.groupSize < MAX_GROUP ? p.groupSize : MAX_GROUP;
+        uint* tl = arena.alloc<uint>(n);
+        uint nt = 0;
+        for (uint g = 0; g < n; g += G) {
+            const uint end = g + G < n ? g + G : n;
+            bool any = !targets;
+            for (uint k = g; k < end && !any; k++) any = targets[order[k]];
+            if (any) for (uint k = g; k < end; k++) tl[nt++] = k;
+        }
+        Real gx[MAX_GROUP], gy[MAX_GROUP], gz[MAX_GROUP], gm[MAX_GROUP], gvx[MAX_GROUP], gvy[MAX_GROUP], gvz[MAX_GROUP];
+        uint gi[MAX_GROUP];
         Real *lx = arena.alloc<Real>(LIST_CAP), *ly = arena.alloc<Real>(LIST_CAP);
         Real *lz = arena.alloc<Real>(LIST_CAP), *lm = arena.alloc<Real>(LIST_CAP);
         Real gax[MAX_GROUP], gay[MAX_GROUP], gaz[MAX_GROUP], gtau[MAX_GROUP];
-        const uint G = p.groupSize < MAX_GROUP ? p.groupSize : MAX_GROUP;
         const Real big = Real(1e30), invSqrt2 = Real(0.7071067811865476);
         double inter = 0;
 
-        for (uint g = 0; g < n; g += G) {
-            const uint gc = g + G <= n ? G : n - g;
-            const Real *gx = x + g, *gy = y + g, *gz = z + g, *gm = m + g;
-            const Real *gvx = vx + g, *gvy = vy + g, *gvz = vz + g;
+        for (uint g = 0; g < nt; g += G) {
+            const uint gc = g + G <= nt ? G : nt - g;
+            for (uint k = 0; k < gc; k++) {
+                const uint s = tl[g + k];
+                gi[k] = s;
+                gx[k] = x[s]; gy[k] = y[s]; gz[k] = z[s]; gm[k] = m[s];
+                gvx[k] = vx[s]; gvy[k] = vy[s]; gvz[k] = vz[s];
+            }
             Real bminx = gx[0], bmaxx = bminx, bminy = gy[0], bmaxy = bminy, bminz = gz[0], bmaxz = bminz, mmax = 0, vmax2 = 0;
             for (uint k = 0; k < gc; k++) {
                 bminx = gx[k] < bminx ? gx[k] : bminx; bmaxx = gx[k] > bmaxx ? gx[k] : bmaxx;
@@ -298,7 +319,7 @@ private:
                         for (uint k = 0; k < gc; k++) {
                             const Real t = pairStepBranchless(p, sx - gx[k], sy - gy[k], sz - gz[k],
                                                               svx - gvx[k], svy - gvy[k], svz - gvz[k], gm[k] + sm);
-                            const bool self = j == g + k;
+                            const bool self = j == gi[k];
                             gtau[k] = (!self && t < gtau[k]) ? t : gtau[k];
                         }
                     }
@@ -309,7 +330,7 @@ private:
             }
             flush();
             for (uint k = 0; k < gc; k++) {
-                const uint i = order[g + k]; // position in the set
+                const uint i = order[gi[k]]; // position in the set
                 ax[i] = gax[k]; ay[i] = gay[k]; az[i] = gaz[k];
                 tau[i] = gtau[k] < nodeTau ? gtau[k] : nodeTau;
             }

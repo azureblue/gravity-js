@@ -271,6 +271,10 @@ int main(int argc, char** argv) {
     for (int mode = 0; mode < 2; mode++) {
         Sim s = galaxy();
         s.p.eta = 0.05;
+        // overrides for a reference run (e.g. ETA8=0.01 THETA8=0.2)
+        if (const char* e = std::getenv("ETA8")) s.p.eta = std::atof(e);
+        if (const char* t = std::getenv("THETA8")) s.p.theta = std::atof(t);
+        if (std::getenv("ONLY_HHS8") && mode == 0) continue;
         const size_t A = s.n() - 2, B = s.n() - 1;
         // energy of the suns' relative orbit (their own two-body energy; the disk barely perturbs it)
         auto pairE = [&] { const double dvx = s.vx[A] - s.vx[B], dvy = s.vy[A] - s.vy[B]; return 0.25 * (dvx * dvx + dvy * dvy) - 1 / std::sqrt(s.dist(A, B) * s.dist(A, B) + s.p.eps2); };

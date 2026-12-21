@@ -114,6 +114,50 @@ private:
         a.release(mark);
     }
 
+    // For the fast members of `set` (isFast, in set order): the acceleration from
+    // the slow members only, in set order (other entries untouched). Computed
+    // directly rather than as (set force) - (fast-set force): for a tight fast
+    // pair those are two huge, nearly equal numbers, and any difference in how
+    // they were computed (tree approximation, float positions) would remain as a
+    // spurious force. Trees: the set's tree with the fast members' masses zeroed,
+    // walked only by the groups (the same as in compute()) that hold fast members.
+    // (Measured: as good as the subtraction on galaxies, 30x better on a dense
+    // cluster with trees; a variant keeping the full tree and subtracting each far
+    // node's fast monopole was no better.)
+    void slowOn(const uint* set, uint n, const unsigned char* isFast, State* sx, State* sy, State* sz) {
+        const unsigned long mark = a.mark();
+        if (n >= pf.treeMin) {
+            Bodies<Force> f = gather<Force>(set, n);
+            for (uint k = 0; k < n; k++) if (isFast[k]) f.m[k] = 0;
+            uint* ident = a.alloc<uint>(n);
+            for (uint k = 0; k < n; k++) ident[k] = k;
+            Force *fx = a.alloc<Force>(n), *fy = a.alloc<Force>(n), *fz = a.alloc<Force>(n), *ft = a.alloc<Force>(n);
+            stats.interactions += Tree<Force>::compute(f, pf, ident, n, pf.theta, pf.leafSize, a, fx, fy, fz, ft, Force(0), isFast);
+            for (uint k = 0; k < n; k++) if (isFast[k]) { sx[k] = State(fx[k]); sy[k] = State(fy[k]); sz[k] = State(fz[k]); }
+        } else {
+            Bodies<State> f = gather<State>(set, n);
+            uint* slow = a.alloc<uint>(n);
+            uint ns = 0;
+            for (uint k = 0; k < n; k++) if (!isFast[k]) slow[ns++] = k;
+            for (uint k = 0; k < n; k++) {
+                if (!isFast[k]) continue;
+                State ax = 0, ay = 0, az = 0;
+                const State px = f.x[k], py = f.y[k], pz = f.z[k];
+                for (uint q = 0; q < ns; q++) {
+                    const uint l = slow[q];
+                    const State dx = f.x[l] - px, dy = f.y[l] - py, dz = f.z[l] - pz;
+                    const State r2 = dx * dx + dy * dy + dz * dz + p.eps2;
+                    const State s = p.G * f.m[l] / (r2 * sqrt_(r2));
+                    ax += dx * s; ay += dy * s; az += dz * s;
+                }
+                sx[k] = ax; sy[k] = ay; sz[k] = az;
+                stats.interactions += ns;
+            }
+        }
+        a.release(mark);
+    }
+
+
     template <typename T>
     Bodies<T> gather(const uint* set, uint n) {
         Bodies<T> f{n, a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n)};
@@ -154,14 +198,14 @@ private:
         }
     }
 
-    // Kick: every member with its set acceleration, minus (for fast members)
-    // the acceleration from the fast set itself.
-    void kick(const uint* set, uint n, const State* ax, const State* ay, const State* az,
-              const uint* fast, uint nf, const State* fx, const State* fy, const State* fz, State dt) {
-        kickAll(set, n, ax, ay, az, dt);
-        for (uint f = 0; f < nf; f++) {
-            const uint i = fast[f];
-            b.vx[i] -= fx[f] * dt; b.vy[i] -= fy[f] * dt; b.vz[i] -= fz[f] * dt;
+    // Kick: slow members with the whole set's pull, fast members with the slow
+    // members' pull only (their mutual forces belong to the level below).
+    void kick(const uint* set, uint n, const unsigned char* isFast, const State* ax, const State* ay, const State* az,
+              const State* sx, const State* sy, const State* sz, State dt) {
+        for (uint k = 0; k < n; k++) {
+            const uint i = set[k];
+            const bool f = isFast[k];
+            b.vx[i] += (f ? sx[k] : ax[k]) * dt; b.vy[i] += (f ? sy[k] : ay[k]) * dt; b.vz[i] += (f ? sz[k] : az[k]) * dt;
         }
     }
 
@@ -177,7 +221,7 @@ private:
         State *ax = a.alloc<State>(n), *ay = a.alloc<State>(n), *az = a.alloc<State>(n), *tau = a.alloc<State>(n);
         uint* fast = a.alloc<uint>(n);
         unsigned char* isFast = a.alloc<unsigned char>(n);
-        State *fx = a.alloc<State>(n), *fy = a.alloc<State>(n), *fz = a.alloc<State>(n), *ftau = a.alloc<State>(n);
+        State *sx = a.alloc<State>(n), *sy = a.alloc<State>(n), *sz = a.alloc<State>(n);
 
         compute(set, n, ax, ay, az, tau, dt);
         for (uint s = 0; s < steps; s++) {
@@ -189,17 +233,17 @@ private:
                 if (isFast[k]) fast[nf++] = set[k];
             }
             stats.fastBodies += nf;
-            if (nf > 0) compute(fast, nf, fx, fy, fz, ftau, 0);
-            kick(set, n, ax, ay, az, fast, nf, fx, fy, fz, dt / 2);
+            if (nf > 0) slowOn(set, n, isFast, sx, sy, sz);
+            kick(set, n, isFast, ax, ay, az, sx, sy, sz, dt / 2);
             for (uint k = 0; k < n; k++) {
                 if (isFast[k]) continue;
                 const uint i = set[k];
                 b.x[i] += b.vx[i] * dt; b.y[i] += b.vy[i] * dt; b.z[i] += b.vz[i] * dt;
             }
             if (nf > 0) evolve(fast, nf, dt / 2, 2, depth + 1);
-            compute(set, n, ax, ay, az, tau, dt); // reused by the next step
-            if (nf > 0) compute(fast, nf, fx, fy, fz, ftau, 0);
-            kick(set, n, ax, ay, az, fast, nf, fx, fy, fz, dt / 2);
+            compute(set, n, ax, ay, az, tau, dt); // reused by the next step (slow members)
+            if (nf > 0) slowOn(set, n, isFast, sx, sy, sz);
+            kick(set, n, isFast, ax, ay, az, sx, sy, sz, dt / 2);
         }
         a.release(mark);
     }
