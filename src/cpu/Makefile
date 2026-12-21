@@ -1,5 +1,5 @@
 # Same toolchain setup as test-world/src/mesh/cpp: freestanding clang -> wasm32 + SIMD128.
-all: nbody.wasm bh.wasm bh_shared.wasm
+all: nbody.wasm bh.wasm bh_shared.wasm hhs.wasm
 
 nbody.wasm: nbody.cpp simd.hpp
 	clang --target=wasm32 \
@@ -64,5 +64,29 @@ bh_shared.wasm: bh.cpp simd.hpp
 	-Wl,--strip-all \
 	bh.cpp -o bh_shared.wasm
 
+# The hierarchical integrator (individual time steps, src/integrator), float precision.
+hhs.wasm: hhs_wasm.cpp ../integrator/hhs.hpp ../integrator/hhs_core.hpp ../integrator/tree.hpp
+	clang --target=wasm32 \
+	-O3 -msimd128 \
+	-std=c++20 \
+	-ffreestanding -fno-builtin \
+	-fno-exceptions -fno-rtti \
+	-fno-threadsafe-statics \
+	-fno-stack-protector \
+	-nostdlib -nostdinc++ \
+	-Wl,--import-memory \
+	-Wl,--export=setup \
+	-Wl,--export=set_params \
+	-Wl,--export=load \
+	-Wl,--export=store \
+	-Wl,--export=count \
+	-Wl,--export=energy \
+	-Wl,--export=step \
+	-Wl,--export=leapfrog \
+	-Wl,--export=__heap_base \
+	-Wl,--no-entry \
+	-Wl,--strip-all \
+	hhs_wasm.cpp -o hhs.wasm
+
 clean:
-	rm -f nbody.wasm bh.wasm bh_shared.wasm
+	rm -f nbody.wasm bh.wasm bh_shared.wasm hhs.wasm

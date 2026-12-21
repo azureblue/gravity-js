@@ -30,8 +30,9 @@ struct Stats {
     double fastBodies = 0;   // sum over level steps of fast-set sizes
 };
 
-template <typename Real>
-static inline Real sqrt_(Real v) { return __builtin_sqrt(v); }
+// "Infinite" times are 1e30: finite in float too (inf * 0 would be NaN).
+static inline double sqrt_(double v) { return __builtin_sqrt(v); }
+static inline float sqrt_(float v) { return __builtin_sqrtf(v); } // not through double
 
 // Time step of a pair with separation d, relative velocity dv and total mass
 // msum: the shorter of the free-fall time sqrt(r^3 / G msum) / sqrt(2) and the
@@ -49,7 +50,7 @@ static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real d
     const Real mu = p.G * msum;
     const Real vdotr2 = (dvx * dx + dvy * dy + dvz * dz) / r2;
     const Real dv2 = dvx * dvx + dvy * dvy + dvz * dvz;
-    Real tau = Real(1e300), dtau = 0;
+    Real tau = Real(1e30), dtau = 0;
     if (mu > 0) {
         tau = p.eta * sqrt_(r2 * r / mu) / sqrt_(Real(2));
         dtau = Real(1.5) * vdotr2 * tau;
@@ -61,7 +62,7 @@ static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real d
         // pass changes the orbit by less than eta, so the step is relaxed by
         // sqrt(x eta) (light softened particles passing each other in a galaxy;
         // strong encounters, x <~ 1, are unaffected).
-        const Real x = mu > 0 ? r * dv2 / mu : Real(1e300);
+        const Real x = mu > 0 ? r * dv2 / mu : Real(1e30);
         if (x * p.eta > 1) fb *= sqrt_(x * p.eta);
         if (fb < tau) {
             tau = fb;
@@ -77,7 +78,7 @@ static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real d
 // loops over it vectorize. Callers mask out zero-distance pairs (self).
 template <typename Real>
 static inline Real pairStepBranchless(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum) {
-    const Real big = Real(1e300);
+    const Real big = Real(1e30);
     const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
     const Real r = sqrt_(r2);
     const Real mu = p.G * msum;

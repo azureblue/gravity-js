@@ -10,14 +10,17 @@
 
 namespace hhs {
 
-// Bump allocator over caller-provided memory, with stack-like release.
+// Bump allocator over caller-provided memory, with stack-like release. If it
+// runs out, `grow` (optional) may extend it in place (the WebAssembly build
+// grows the memory: the arena is the last region of it); otherwise it traps.
 struct Arena {
     char* base;
     unsigned long size, used = 0;
+    bool (*grow)(Arena&, unsigned long needed) = nullptr;
     template <typename T>
     T* alloc(unsigned long count) {
         const unsigned long bytes = (count * sizeof(T) + 15ul) & ~15ul;
-        if (used + bytes > size) __builtin_trap(); // caller provided too little memory
+        if (used + bytes > size && !(grow && grow(*this, used + bytes))) __builtin_trap();
         T* p = (T*)(base + used);
         used += bytes;
         return p;
@@ -172,6 +175,10 @@ private:
         TreeNode<Real>& nd = nodes[id];
         if (mt > 0) { cx /= mt; cy /= mt; cz /= mt; }
         else { cx = (minx + maxx) / 2; cy = (miny + maxy) / 2; cz = 0; }
+        // In the box (m x / m may round outside it): a one-body node's center of mass
+        // is then exactly its body's position (see also `apart` in the walks).
+        cx = cx < minx ? minx : cx > maxx ? maxx : cx;
+        cy = cy < miny ? miny : cy > maxy ? maxy : cy;
         nd.cx = cx; nd.cy = cy; nd.cz = cz; nd.m = mt;
         nd.minx = minx; nd.maxx = maxx; nd.miny = miny; nd.maxy = maxy;
         const Real ex = maxx - minx, ey = maxy - miny, size = ex > ey ? ex : ey;
@@ -198,7 +205,7 @@ private:
         Real *lz = arena.alloc<Real>(LIST_CAP), *lm = arena.alloc<Real>(LIST_CAP);
         Real gax[MAX_GROUP], gay[MAX_GROUP], gaz[MAX_GROUP], gtau[MAX_GROUP];
         const uint G = p.groupSize < MAX_GROUP ? p.groupSize : MAX_GROUP;
-        const Real big = Real(1e300), invSqrt2 = Real(0.7071067811865476);
+        const Real big = Real(1e30), invSqrt2 = Real(0.7071067811865476);
         double inter = 0;
 
         for (uint g = 0; g < n; g += G) {
@@ -242,7 +249,13 @@ private:
                 Real dy = bminy - nd.cy; dy = nd.cy - bmaxy > dy ? nd.cy - bmaxy : dy; dy = dy > 0 ? dy : 0;
                 Real dz = bminz - nd.cz; dz = nd.cz - bmaxz > dz ? nd.cz - bmaxz : dz; dz = dz > 0 ? dz : 0;
                 const Real d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 > nd.crit * nd.crit) { // far from the whole group: one mass
+                // Never a node whose box overlaps the group's: with theta <= 1 the distance
+                // test alone excludes those too, up to rounding, and rounding matters: a leaf
+                // holding one body has crit 0 and a center of mass (m x / m) that may be one
+                // ulp off the body, which would then attract itself (in float, at 20 AU, an
+                // ulp is 2e-6: with softening 1e-5, an enormous self-force).
+                const bool apart = nd.minx > bmaxx || nd.maxx < bminx || nd.miny > bmaxy || nd.maxy < bminy;
+                if (apart && d2 > nd.crit * nd.crit) { // far from the whole group: one mass
                     if (L == LIST_CAP) flush();
                     lx[L] = nd.cx; ly[L] = nd.cy; lz[L] = nd.cz; lm[L] = nd.m; L++;
                     const Real dmin = sqrt_(d2) - nd.reach;
@@ -258,22 +271,30 @@ private:
                         lx[L] = x[j]; ly[L] = y[j]; lz[L] = z[j]; lm[L] = m[j]; L++;
                         const Real sx = x[j], sy = y[j], sz = z[j], svx = vx[j], svy = vy[j], svz = vz[j], sm = m[j];
                         // Lower bound of j's pair step with any group member: distance to the
-                        // group's box, the heaviest member, the fastest possible relative speed,
-                        // and the symmetrization (at most 1.5x shorter); the weak fly-by
-                        // relaxation only lengthens steps. If even that is >= tauNeed, j can't
-                        // make anyone in the group fast: skip the exact steps for the group.
+                        // group's box, the heaviest member, the fastest possible relative speed
+                        // and the symmetrization (at most 1.5x shorter). The relaxed fly-by time
+                        // eta r/dv max(1, sqrt(r dv^2 eta / mu)) is never below
+                        // eta r sqrt(r eta / mu) (whatever dv) nor below eta r / vmax. If even the
+                        // bound is >= tauNeed, j can't make anyone in the group fast: skip the
+                        // exact steps for the group (most pairs of light particles).
                         if (tauNeed <= 0) continue;
                         {
                             Real ex = bminx - sx; ex = sx - bmaxx > ex ? sx - bmaxx : ex; ex = ex > 0 ? ex : 0;
                             Real ey = bminy - sy; ey = sy - bmaxy > ey ? sy - bmaxy : ey; ey = ey > 0 ? ey : 0;
                             Real ez = bminz - sz; ez = sz - bmaxz > ez ? sz - bmaxz : ez; ez = ez > 0 ? ez : 0;
                             const Real r2 = ex * ex + ey * ey + ez * ez + p.eps2, r = sqrt_(r2);
-                            const Real tff = p.eta * sqrt_(r2 * r / (p.G * (mmax + sm))) * invSqrt2;
+                            const Real mu = p.G * (mmax + sm);
+                            const Real tff = p.eta * sqrt_(r2 * r / mu) * invSqrt2;
                             const Real vrel = vmax + sqrt_(svx * svx + svy * svy + svz * svz);
-                            const Real tfb = vrel > 0 ? p.eta * r / vrel : big;
+                            const Real fbSpeed = vrel > 0 ? p.eta * r / vrel : big;
+                            const Real fbRelaxed = p.eta * r * sqrt_(r * p.eta / mu);
+                            const Real tfb = fbSpeed > fbRelaxed ? fbSpeed : fbRelaxed;
                             const Real bound = (tff < tfb ? tff : tfb) / Real(1.5);
                             if (bound >= tauNeed) continue;
                         }
+#ifdef __clang__
+#pragma clang loop vectorize(enable) // clang's WebAssembly cost model otherwise declines (sqrt, division)
+#endif
                         for (uint k = 0; k < gc; k++) {
                             const Real t = pairStepBranchless(p, sx - gx[k], sy - gy[k], sz - gz[k],
                                                               svx - gvx[k], svy - gvy[k], svz - gvz[k], gm[k] + sm);
@@ -302,13 +323,14 @@ private:
                 Real* ax, Real* ay, Real* az, Real* tau) {
         double inter = 0;
         for (uint k = 0; k < n; k++) {
-            Real a0 = 0, a1 = 0, a2 = 0, t = Real(1e300);
+            Real a0 = 0, a1 = 0, a2 = 0, t = Real(1e30);
             const Real px = x[k], py = y[k], pz = z[k];
             for (uint node = 0; node < nodeCount;) {
                 const TreeNode<Real>& nd = nodes[node];
                 const Real dx = nd.cx - px, dy = nd.cy - py, dz = nd.cz - pz;
                 const Real d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 > nd.crit * nd.crit) {
+                const bool apart = px < nd.minx || px > nd.maxx || py < nd.miny || py > nd.maxy; // see walkGroups
+                if (apart && d2 > nd.crit * nd.crit) {
                     const Real r2 = d2 + p.eps2, inv = 1 / sqrt_(r2), s = p.G * nd.m * inv * inv * inv;
                     a0 += dx * s; a1 += dy * s; a2 += dz * s;
                     // Free-fall step against the node's mass at its nearest possible body.

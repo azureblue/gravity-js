@@ -133,6 +133,11 @@ static void finishLeaf(Node& nd) {
     }
     if (m > 0) { cx /= m; cy /= m; cz /= m; }
     else { cx = (minx + maxx) * 0.5f; cy = (miny + maxy) * 0.5f; cz = sz_[nd.first]; }
+    // m x / m may round one ulp outside the box: a one-body leaf (size 0, crit 0)
+    // would then be a far mass to its own body, which attracts itself (in float,
+    // at 20 AU an ulp is 2e-6: with softening 1e-5, an enormous force). Clamped,
+    // its center of mass is exactly the body's position: distance 0, never far.
+    cx = fmin_(fmax_(cx, minx), maxx); cy = fmin_(fmax_(cy, miny), maxy);
     nd.m = m; nd.cx = cx; nd.cy = cy; nd.cz = cz;
     nd.minx = minx; nd.maxx = maxx; nd.miny = miny; nd.maxy = maxy;
 }
@@ -178,6 +183,7 @@ static uint buildNode(uint first, uint count, int level) {
         Node& self = nodes_[id]; // re-fetch: children were written after `nd`
         if (m > 0) { cx /= m; cy /= m; cz /= m; }
         else { cx = (minx + maxx) * 0.5f; cy = (miny + maxy) * 0.5f; cz = 0; }
+        cx = fmin_(fmax_(cx, minx), maxx); cy = fmin_(fmax_(cy, miny), maxy); // see finishLeaf
         self.m = m; self.cx = cx; self.cy = cy; self.cz = cz;
         self.minx = minx; self.maxx = maxx; self.miny = miny; self.maxy = maxy;
         self.next = nodeCount_;

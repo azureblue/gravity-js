@@ -61,13 +61,20 @@ Stats run(Sim& sim, double T, double dt, bool useHhs, F each, bool treeLeapfrog 
     auto b = sim.view();
     Stats st;
     hhs::Arena arena{arenaMemory.data(), arenaMemory.size()};
+    // FLOAT_FORCES=1: double positions/velocities with float forces and pair steps
+    // (what the WebAssembly build does).
+    static const bool floatForces = std::getenv("FLOAT_FORCES") != nullptr;
     hhs::Integrator<double> integ(b, sim.p, arena);
+    hhs::Integrator<double, float> integF(b, sim.p, arena);
     const long steps = std::lround(T / dt);
     for (long s = 0; s < steps; s++) {
-        if (useHhs) integ.step(dt); else hhs::leapfrog(b, sim.p, dt, 1, arena, st, treeLeapfrog);
+        if (useHhs) { if (floatForces) integF.step(dt); else integ.step(dt); }
+        else if (floatForces) integF.fixedSteps(dt, 1, treeLeapfrog);
+        else hhs::leapfrog(b, sim.p, dt, 1, arena, st, treeLeapfrog);
         each();
     }
-    if (useHhs) st = integ.stats;
+    if (useHhs) st = floatForces ? integF.stats : integ.stats;
+    else if (floatForces) st = integF.stats;
     return st;
 }
 Stats run(Sim& sim, double T, double dt, bool useHhs) { return run(sim, T, dt, useHhs, [] {}); }
@@ -230,7 +237,7 @@ int main(int argc, char** argv) {
     header("7. Plummer cluster, N = 400, HHS dt = 0.01: direct sums vs trees (theta 0.5)");
     for (int useTree = 0; useTree < 2; useTree++) {
         Sim s = plummer();
-        if (useTree) s.p.treeMin = 64;
+        s.p.treeMin = useTree ? 64 : 1u << 30;
         const double E0 = s.energy();
         Stats st = run(s, 2, 0.01, true);
         std::snprintf(buf, sizeof buf, "momentum %.1e", s.momentum());
