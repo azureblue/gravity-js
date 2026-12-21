@@ -22,6 +22,19 @@ struct Params {
     uint leafSize = 8;  // tree leaf bucket
     uint treeMin = 1024; // sets of at least this many bodies use a tree, smaller ones direct sums
     uint groupSize = 32; // tree walk: bodies sharing one walk (1: the per-body reference walk)
+    // Energy budget (0: off). A pass with steps eta x (the pair's time scale) gets the
+    // pair's energy wrong by about eta^2 x its interaction energy G mi mj / r: tiny for a
+    // light particle, a large share of everything for two suns. So a pair's eta is also
+    // capped by sqrt(budget / (G mi mj / r)), budget = energyAcc x G M^2 / R: a fixed
+    // reference energy of the system (M: total mass, R: mass-weighted mean distance from
+    // the center of mass), taken from the initial state (energyScale = M^2 / R; 0: the
+    // integrator computes it when constructed) and not per step: then a pair's eta is a
+    // fixed function of its own separation, and the scheme stays time-symmetric (per
+    // step, two suns alone would set R = r/2 themselves). G cancels, so it is left out of
+    // both. Continuous in the masses: no list of heavy bodies.
+    Real energyAcc = 1e-6; // 0: off
+    Real energyScale = 0;  // M^2 / R of the initial state (0: computed by the integrator)
+    Real budget = 0;       // energyAcc x energyScale (set by the integrator)
 };
 
 struct Stats {
@@ -52,30 +65,39 @@ static inline float sqrt_(float v) { return __builtin_sqrtf(v); } // not through
 // correction (a factor between 2/3 and 2). Unclamped, the fly-by time's rate
 // of change contains G msum / (r dv^2), which blows up for pairs moving almost
 // together and collapsed their (irrelevant, huge) fly-by time to almost nothing.
+//
+// With an energy budget, eta is the pair's own: min(eta, sqrt(budget r / (mi mj)))
+// (mprod = mi mj); where the budget is the limit, it grows like sqrt(r), which
+// adds r'/(2r) to the time scale's rate of change.
 template <typename Real>
-static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum) {
+static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum, Real mprod) {
     const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
     const Real r = sqrt_(r2);
     const Real mu = p.G * msum;
     const Real vdotr2 = (dvx * dx + dvy * dy + dvz * dz) / r2;
     const Real dv2 = dvx * dvx + dvy * dvy + dvz * dvz;
+    Real eta = p.eta, detaRate = 0; // the pair's eta and d(ln eta)/dt
+    if (p.budget > 0 && mprod > 0) {
+        const Real cap = sqrt_(p.budget * r / mprod);
+        if (cap < eta) { eta = cap; detaRate = vdotr2 / 2; }
+    }
     Real tau = Real(1e30), dtau = 0;
     if (mu > 0) {
-        tau = p.eta * sqrt_(r2 * r / mu) / sqrt_(Real(2));
-        dtau = Real(1.5) * vdotr2 * tau;
+        tau = eta * sqrt_(r2 * r / mu) / sqrt_(Real(2));
+        dtau = (Real(1.5) * vdotr2 + detaRate) * tau;
     }
     if (dv2 > 0) {
-        Real fb = p.eta * r / sqrt_(dv2);
+        Real fb = eta * r / sqrt_(dv2);
         // Weak fly-bys don't need resolving: a pass deflects the relative velocity
         // by about 1/x, x = r dv^2 / G msum. Beyond x = 1/eta even an unresolved
         // pass changes the orbit by less than eta, so the step is relaxed by
         // sqrt(x eta) (light softened particles passing each other in a galaxy;
         // strong encounters, x <~ 1, are unaffected).
         const Real x = mu > 0 ? r * dv2 / mu : Real(1e30);
-        if (x * p.eta > 1) fb *= sqrt_(x * p.eta);
+        if (x * eta > 1) fb *= sqrt_(x * eta);
         if (fb < tau) {
             tau = fb;
-            dtau = fb * vdotr2 * (1 + (mu > 0 ? mu / (dv2 * r) : Real(0)));
+            dtau = fb * (vdotr2 * (1 + (mu > 0 ? mu / (dv2 * r) : Real(0))) + detaRate);
         }
     }
     if (dtau > 1) dtau = 1;
@@ -86,7 +108,7 @@ static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real d
 // The same as pairStepRaw, written with selects instead of branches so that
 // loops over it vectorize. Callers mask out zero-distance pairs (self).
 template <typename Real>
-static inline Real pairStepBranchless(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum) {
+static inline Real pairStepBranchless(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum, Real mprod) {
     const Real big = Real(1e30);
     const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
     const Real r = sqrt_(r2);
@@ -97,14 +119,19 @@ static inline Real pairStepBranchless(const Params<Real>& p, Real dx, Real dy, R
     const Real dv2 = dvx * dvx + dvy * dvy + dvz * dvz;
     const bool moving = dv2 > 0;
     const Real dv2Safe = moving ? dv2 : 1;
+    // the pair's eta (energy budget)
+    const Real capArg = p.budget * r / (mprod > 0 ? mprod : Real(1));
+    const bool capped = p.budget > 0 && mprod > 0 && capArg < p.eta * p.eta;
+    const Real eta = capped ? sqrt_(capArg) : p.eta;
+    const Real detaRate = capped ? vdotr2 / 2 : 0;
     // free fall
-    const Real tff = massive ? p.eta * sqrt_(r2 * r / muSafe) * Real(0.7071067811865476) : big;
-    const Real dff = massive ? Real(1.5) * vdotr2 * tff : 0;
+    const Real tff = massive ? eta * sqrt_(r2 * r / muSafe) * Real(0.7071067811865476) : big;
+    const Real dff = massive ? (Real(1.5) * vdotr2 + detaRate) * tff : 0;
     // fly-by, relaxed for weak fly-bys
-    Real fb = p.eta * r / sqrt_(dv2Safe);
-    const Real xe = (massive ? r * dv2 / muSafe : big) * p.eta;
+    Real fb = eta * r / sqrt_(dv2Safe);
+    const Real xe = (massive ? r * dv2 / muSafe : big) * eta;
     fb = xe > 1 ? fb * sqrt_(xe) : fb;
-    const Real dfb = fb * vdotr2 * (1 + (massive ? mu / (dv2Safe * r) : 0));
+    const Real dfb = fb * (vdotr2 * (1 + (massive ? mu / (dv2Safe * r) : 0)) + detaRate);
     // only the shorter time is symmetrized
     const bool useFb = moving && fb < tff;
     const Real tau = useFb ? fb : tff;
@@ -117,7 +144,7 @@ static inline Real pairStepBranchless(const Params<Real>& p, Real dx, Real dy, R
 template <typename Real>
 static inline Real pairStep(const Bodies<Real>& b, const Params<Real>& p, uint i, uint j) {
     return pairStepRaw(p, b.x[j] - b.x[i], b.y[j] - b.y[i], b.z[j] - b.z[i],
-                       b.vx[j] - b.vx[i], b.vy[j] - b.vy[i], b.vz[j] - b.vz[i], b.m[i] + b.m[j]);
+                       b.vx[j] - b.vx[i], b.vy[j] - b.vy[i], b.vz[j] - b.vz[i], b.m[i] + b.m[j], b.m[i] * b.m[j]);
 }
 
 } // namespace hhs

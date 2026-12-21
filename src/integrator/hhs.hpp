@@ -32,13 +32,38 @@ namespace hhs {
 // kicks add the accelerations to State-precision velocities, so the many tiny
 // changes at deep levels are not lost (double state + float forces is the
 // WebAssembly build).
+// The energy budget's reference scale M^2 / R (see Params::energyAcc): M the total
+// mass, R the mass-weighted mean distance from the center of mass (at least the
+// softening). Computed from a state (the initial one), not per step.
+template <typename Real>
+Real energyScale(const Bodies<Real>& b, const Params<Real>& p) {
+    Real M = 0, cx = 0, cy = 0, cz = 0;
+    for (uint i = 0; i < b.n; i++) { M += b.m[i]; cx += b.m[i] * b.x[i]; cy += b.m[i] * b.y[i]; cz += b.m[i] * b.z[i]; }
+    if (!(M > 0)) return 0;
+    cx /= M; cy /= M; cz /= M;
+    Real R = 0;
+    for (uint i = 0; i < b.n; i++) {
+        const Real dx = b.x[i] - cx, dy = b.y[i] - cy, dz = b.z[i] - cz;
+        R += b.m[i] * sqrt_(dx * dx + dy * dy + dz * dz);
+    }
+    R /= M;
+    const Real soft = sqrt_(p.eps2);
+    if (R < soft) R = soft;
+    return R > 0 ? M * M / R : 0;
+}
+
 template <typename State, typename Force = State>
 class Integrator {
 public:
     Integrator(Bodies<State>& bodies, const Params<State>& params, Arena& arena) : b(bodies), p(params), a(arena) {
         pf.G = Force(p.G); pf.eps2 = Force(p.eps2); pf.eta = Force(p.eta); pf.theta = Force(p.theta);
         pf.maxDepth = p.maxDepth; pf.leafSize = p.leafSize; pf.treeMin = p.treeMin; pf.groupSize = p.groupSize;
+        if (p.energyAcc > 0 && !(p.energyScale > 0)) p.energyScale = energyScale(b, p);
+        p.budget = p.energyAcc > 0 ? p.energyAcc * p.energyScale : 0;
+        pf.energyAcc = Force(p.energyAcc); pf.energyScale = Force(p.energyScale); pf.budget = Force(p.budget);
     }
+
+    State budgetScale() const { return p.energyScale; }
 
     Stats stats;
 
@@ -74,7 +99,7 @@ public:
 
 private:
     Bodies<State>& b;
-    const Params<State>& p;
+    Params<State> p; // a copy: the constructor sets the energy budget
     Params<Force> pf;
     Arena& a;
 
@@ -191,7 +216,7 @@ private:
             }
             if (tauNeed > 0) {
                 for (uint k = 0; k < n; k++) {
-                    const T t = pairStepBranchless(q, sx - f.x[k], sy - f.y[k], sz - f.z[k], svx - f.vx[k], svy - f.vy[k], svz - f.vz[k], f.m[k] + sm);
+                    const T t = pairStepBranchless(q, sx - f.x[k], sy - f.y[k], sz - f.z[k], svx - f.vx[k], svy - f.vy[k], svz - f.vz[k], f.m[k] + sm, f.m[k] * sm);
                     tau[k] = (k != l && t < tau[k]) ? t : tau[k];
                 }
             }

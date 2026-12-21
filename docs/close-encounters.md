@@ -302,12 +302,47 @@ since the helpers' stacks are part of it. 16384-body galaxy in Chrome: 47 ms per
 2, 22 on 4; results are bit-identical for any thread count. The rest is serial: deep levels' direct sums,
 gathers, builds and kicks.
 
+### Energy budget: heavy pairs resolved without a list of heavy bodies
+
+η alone treats very different error budgets the same. A pass with steps η × (the pair's time scale)
+gets the pair's energy wrong by about η² × its interaction energy G·mᵢ·mⱼ/r: negligible for a light
+particle around a galaxy's core, a large share of everything for two suns. So each pair's η is also
+capped:
+
+η_pair = min(η, √(budget · r / (mᵢ·mⱼ))), budget = ε · M²/R
+
+M is the total mass and R the mass-weighted mean distance from the center of mass (G cancels). It is
+continuous in the masses: no thresholds, no list of heavy bodies; a body that grows gets finer steps
+smoothly. Where the cap is the limit, η_pair grows like √r, which adds ṙ/(2r) to the time scale's rate
+of change in the symmetrization. The tree walk's skip bounds use the smallest η_pair a group can have.
+
+**The scale must be fixed**, taken from the initial state (and again when bodies are loaded or added),
+not per step. With R per step, two suns alone set R = r/2 themselves, the cap changes with each step's
+starting state, and time symmetry breaks: head-on suns got 20× worse (8×10⁻⁵ → 1.7×10⁻³). With a
+fixed scale, η_pair is a fixed function of the pair's own separation.
+
+Default ε = 10⁻⁶ (`Params::energyAcc`, the page's ε slider):
+
+| | no budget | ε = 10⁻⁶ |
+|---|---|---|
+| two suns head-on (test 1) | 8.1×10⁻⁵ | 2.8×10⁻⁸ (20× the steps: the pair is the whole system) |
+| two suns passing at q = 10⁻², 10⁻³, 10⁻⁴ (test 2) | 1.5×10⁻⁶, 3.4×10⁻⁵, 2.9×10⁻⁴ | 7×10⁻⁹, 7×10⁻⁹, 7×10⁻¹¹ |
+| planet, solar system, debris (tests 3–5) | | unchanged (a dominant star's pairs never reach the cap) |
+| cluster (tests 6–7) | 1.6×10⁻⁶; trees 9×10⁻⁵ | 1.2×10⁻⁶; trees 7×10⁻⁵ (5×10⁻⁵ float) |
+| suns near a galaxy (test 8), orbit energy vs +5.3×10⁻⁴ | −5.6×10⁻⁴ | +4.9×10⁻⁴; time +4% |
+| the same suns around a point mass, vs +4.80×10⁻⁴ | +1.5×10⁻⁴ | +4.79×10⁻⁴ |
+
+On the page: the solar system and the protoplanetary disk are unchanged; galaxies about +1%, the
+collision +20% (its cores' close particles), at the same energy drift, which the trees limit there.
+
+(The cold collapse drifts by 1% at θ = 0.5 with any step, fixed or adaptive, and by 0.2% at θ = 0.2:
+that is tree error, not time steps.)
+
 ### Next steps
 
 2. (rest) More of the step in parallel: the direct sums of mid-sized sets, gathers and kicks; the
    independent subsets of a level (connected components, as in Jänes et al. 2014) on different threads.
-   A step criterion that resolves heavy pairs better than η = 0.05 without shrinking every light
-   particle's step around a galaxy's core.
+   (Done: the energy budget above resolves heavy pairs without shrinking the light particles' steps.)
 3. GPU: the outer level with the existing solvers; fast subsystems compacted (prefix sums), small ones
    integrated in one workgroup relative to their center of mass (float32 precision), large ones through
    the normal kernels.

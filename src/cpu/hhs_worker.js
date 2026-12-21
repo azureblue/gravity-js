@@ -92,7 +92,7 @@ async function handle(m) {
     }
     case 'step': {
       const p = m.params;
-      ex.set_params(p.G, p.eps2, p.eta, p.theta, p.maxDepth, p.treeMin, p.groupSize, p.leafSize);
+      ex.set_params(p.G, p.eps2, p.eta, p.theta, p.maxDepth, p.treeMin, p.groupSize, p.leafSize, p.energyAcc);
       const t0 = performance.now();
       const statsPtr = m.adaptive ? ex.step(m.dt, m.steps) : ex.leapfrog(m.dt, m.steps);
       const ms = performance.now() - t0;

@@ -80,6 +80,7 @@ async function init() {
     count: 16384,
     integrator: 'adaptive',
     eta: 0.05,
+    energyAcc: 1e-6,
     theta: 0.5,
     dt: 0.001,
     substeps: 2,
@@ -98,7 +99,7 @@ async function init() {
   const presetSel = $('preset');
   for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
 
-  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2), sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2), energyAcc: (v) => v.toExponential(0), sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -116,7 +117,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['eta', 'dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
+  const refresh = ['eta', 'energyAcc', 'dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Worker ----------
@@ -232,6 +233,7 @@ async function init() {
       treeMin: 64,
       groupSize: 32,
       leafSize: 8,
+      energyAcc: ui.energyAcc,
     };
   }
 
@@ -317,7 +319,7 @@ async function init() {
   });
   $('integrator').addEventListener('change', (e) => {
     ui.integrator = e.target.value;
-    $('eta').disabled = ui.integrator !== 'adaptive';
+    $('eta').disabled = $('energyAcc').disabled = ui.integrator !== 'adaptive';
     msPerStep = 0;
     stepsPerRequest = 1;
   });

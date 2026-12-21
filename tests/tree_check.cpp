@@ -19,18 +19,21 @@ int main() {
         hhs::Params<double> p; p.eps2 = 1e-6;
         double maxRel = 0; int mismatches = 0;
         for (int t = 0; t < 1000000; t++) {
-            double v[7];
+            double v[8];
             for (double& q : v) q = U(rng) * std::pow(10.0, 3 * U(rng));
             if (t % 7 == 0) v[3] = v[4] = v[5] = 0;  // no relative velocity
             if (t % 11 == 0) v[6] = 0;               // massless pair
             v[6] = std::fabs(v[6]);
-            const double a = hhs::pairStepRaw(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
-            const double b = hhs::pairStepBranchless(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
-            const double rel = (a >= 1e299 && b >= 1e299) ? 0 : std::fabs(a / b - 1);
+            v[7] = v[6] * v[6] * std::fabs(U(rng)) / 4; // mass product (<= msum^2 / 4)
+            p.budget = t % 3 == 0 ? 0 : std::pow(10.0, 6 * U(rng)); // energy budget: off, or anything
+            const double a = hhs::pairStepRaw(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+            const double b = hhs::pairStepBranchless(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+            const double rel = (a >= 1e29 && b >= 1e29) ? 0 : std::fabs(a / b - 1);
             if (!(rel < 1e-12)) mismatches++;
             if (rel == rel) maxRel = std::max(maxRel, rel);
         }
-        std::printf("pair step, branch-free vs original, 1e6 random pairs: %d mismatches, max relative difference %.1e\n", mismatches, maxRel);
+        p.budget = 0;
+        std::printf("pair step, branch-free vs original, 1e6 random pairs (2/3 with an energy budget): %d mismatches, max relative difference %.1e\n", mismatches, maxRel);
     }
     // 2. tree walks vs direct sums on a clustered distribution
     for (int n : {2000, 20000}) {

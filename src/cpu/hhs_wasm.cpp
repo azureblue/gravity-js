@@ -142,8 +142,9 @@ extern "C" float* setup(uint capacity) {
     return IO;
 }
 
-extern "C" void set_params(double G, double eps2, double eta, double theta, uint maxDepth, uint treeMin, uint groupSize, uint leafSize) {
-    P.G = G; P.eps2 = eps2; P.eta = eta; P.theta = theta;
+extern "C" void set_params(double G, double eps2, double eta, double theta, uint maxDepth, uint treeMin, uint groupSize, uint leafSize,
+                           double energyAcc) {
+    P.G = G; P.eps2 = eps2; P.eta = eta; P.theta = theta; P.energyAcc = energyAcc;
     P.maxDepth = maxDepth; P.treeMin = treeMin; P.groupSize = groupSize; P.leafSize = leafSize;
 }
 
@@ -157,6 +158,7 @@ extern "C" void load(uint first, uint n) {
         B.vx[i] = vel[4 * k]; B.vy[i] = vel[4 * k + 1]; B.vz[i] = vel[4 * k + 2]; W[i] = vel[4 * k + 3];
     }
     if (first + n > B.n) B.n = first + n;
+    P.energyScale = 0; // a new system: the energy budget's scale is taken again at the next step
 }
 
 // Copies all bodies to io (AoS: positions then velocities), for drawing.
@@ -191,6 +193,7 @@ extern "C" double energy(double G, double eps2) {
 // deepest level, fast bodies (summed over level steps), arena bytes in use at most.
 extern "C" float* step(double dt, uint steps) {
     hhs::Integrator<Real, Force> integ(B, P, A);
+    P.energyScale = integ.budgetScale(); // kept until bodies are loaded or added
     integ.step(dt, steps);
     statsOut[0] = (float)integ.stats.interactions;
     statsOut[1] = (float)integ.stats.deepest;

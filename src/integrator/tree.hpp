@@ -193,6 +193,14 @@ private:
         return id;
     }
 
+    // The smallest eta a pair can have with mass product <= mp at distance >= r
+    // (energy budget; eta itself without one).
+    static Real etaFloor(const Params<Real>& p, Real r, Real mp) {
+        if (!(p.budget > 0)) return p.eta;
+        const Real arg = p.budget * r / mp;
+        return arg < p.eta * p.eta ? sqrt_(arg) : p.eta; // mp = 0: arg inf (or NaN): eta
+    }
+
     static const uint MAX_GROUP = 64;
     static const uint LIST_CAP = 4096; // interaction list entries (stays in cache)
 
@@ -305,7 +313,7 @@ private:
                 const Real dmin = sqrt_(d2) - nd.reach;
                 if (dmin > 0) {
                     const Real r = sqrt_(dmin * dmin + p.eps2);
-                    const Real tn = p.eta * sqrt_(r * r * r / (p.G * (mmax + nd.m))) * invSqrt2;
+                    const Real tn = etaFloor(p, r, mmax * nd.m) * sqrt_(r * r * r / (p.G * (mmax + nd.m))) * invSqrt2;
                     nodeTau = tn < nodeTau ? tn : nodeTau;
                 }
                 node = nd.next;
@@ -328,10 +336,11 @@ private:
                         Real ez = bminz - sz; ez = sz - bmaxz > ez ? sz - bmaxz : ez; ez = ez > 0 ? ez : 0;
                         const Real r2 = ex * ex + ey * ey + ez * ez + p.eps2, r = sqrt_(r2);
                         const Real mu = p.G * (mmax + sm);
-                        const Real tff = p.eta * sqrt_(r2 * r / mu) * invSqrt2;
+                        const Real eta = etaFloor(p, r, mmax * sm); // eta grows with r: r is the lower bound
+                        const Real tff = eta * sqrt_(r2 * r / mu) * invSqrt2;
                         const Real vrel = vmax + sqrt_(svx * svx + svy * svy + svz * svz);
-                        const Real fbSpeed = vrel > 0 ? p.eta * r / vrel : big;
-                        const Real fbRelaxed = p.eta * r * sqrt_(r * p.eta / mu);
+                        const Real fbSpeed = vrel > 0 ? eta * r / vrel : big;
+                        const Real fbRelaxed = eta * r * sqrt_(r * eta / mu);
                         const Real tfb = fbSpeed > fbRelaxed ? fbSpeed : fbRelaxed;
                         const Real bound = (tff < tfb ? tff : tfb) / Real(1.5);
                         if (bound >= tauNeed) continue;
@@ -341,7 +350,7 @@ private:
 #endif
                     for (uint k = 0; k < gc; k++) {
                         const Real t = pairStepBranchless(p, sx - gx[k], sy - gy[k], sz - gz[k],
-                                                          svx - gvx[k], svy - gvy[k], svz - gvz[k], gm[k] + sm);
+                                                          svx - gvx[k], svy - gvy[k], svz - gvz[k], gm[k] + sm, gm[k] * sm);
                         const bool self = j == gi[k];
                         gtau[k] = (!self && t < gtau[k]) ? t : gtau[k];
                     }
@@ -379,7 +388,7 @@ private:
                     const Real dmin = sqrt_(d2) - nd.reach;
                     if (dmin > 0) {
                         const Real r = sqrt_(dmin * dmin + p.eps2);
-                        const Real tn = p.eta * sqrt_(r * r * r / (p.G * (m[k] + nd.m))) / sqrt_(Real(2));
+                        const Real tn = etaFloor(p, r, m[k] * nd.m) * sqrt_(r * r * r / (p.G * (m[k] + nd.m))) / sqrt_(Real(2));
                         if (tn < t) t = tn;
                     }
                     inter++;
@@ -390,7 +399,7 @@ private:
                         const Real ex = x[j] - px, ey = y[j] - py, ez = z[j] - pz;
                         const Real r2 = ex * ex + ey * ey + ez * ez + p.eps2, inv = 1 / sqrt_(r2), s = p.G * m[j] * inv * inv * inv;
                         a0 += ex * s; a1 += ey * s; a2 += ez * s;
-                        const Real tp = pairStepRaw(p, ex, ey, ez, vx[j] - vx[k], vy[j] - vy[k], vz[j] - vz[k], m[k] + m[j]);
+                        const Real tp = pairStepRaw(p, ex, ey, ez, vx[j] - vx[k], vy[j] - vy[k], vz[j] - vz[k], m[k] + m[j], m[k] * m[j]);
                         if (tp < t) t = tp;
                     }
                     inter += nd.count - (k >= nd.first && k < nd.first + nd.count);
