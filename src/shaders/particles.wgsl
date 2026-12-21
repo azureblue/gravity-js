@@ -143,7 +143,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
       let r = 3.0 * SUN_RADIUS * pow(mSun, 1.0 / 3.0);
       worldR = r * toWorld;
       minPx = minRadiusPx(r);
-      extent = 1.6;
+      extent = HOLE_EXTENT;
       color = vec3f(1.0, 0.55, 0.22) * 2.5;
     }
     default: {
@@ -169,6 +169,8 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
   return out;
 }
 
+const HOLE_EXTENT: f32 = 2.2; // the black hole's quad, in ring radii
+
 @fragment
 fn fs(in: VSOut) -> @location(0) vec4f {
   let r2 = dot(in.uv, in.uv);
@@ -188,9 +190,11 @@ fn fs(in: VSOut) -> @location(0) vec4f {
       c = in.color * (core + 0.35 * glow);
     }
     case HOLE: {
-      // Ring peaking at 0.9 radii; nothing inside (dark against the background).
+      // Ring peaking at 0.9 radii; nothing inside (dark against the background). The halo
+      // fades to exactly 0 before the quad's edge: the tonemap makes even a faint cut visible
+      // as a square.
       let ring = exp(-pow((r - 0.9) / 0.14, 2.0));
-      let halo = 0.25 * exp(-pow((r - 1.0) / 0.35, 2.0));
+      let halo = 0.25 * exp(-pow((r - 1.0) / 0.35, 2.0)) * (1.0 - smoothstep(1.3, HOLE_EXTENT, r));
       c = in.color * (ring + halo) * step(0.55, r);
     }
     default: {
