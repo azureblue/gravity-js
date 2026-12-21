@@ -71,11 +71,11 @@ same pass as the per-body softening (GPU), in JavaScript (CPU pages) and in the 
 - **Accretion:** a particle or debris body inside a planet, star or black hole (its radius, plus the debris
   body's own) is swallowed by the heaviest such.
 - **Coagulation:** debris touching heavier debris is absorbed by the heaviest it touches. A debris body's
-  collision radius is "Debris size ×" (`physics.debrisSize`, 50 by default; kept modest because the
-  simulations are flat: every close pass in the plane is a hit, where in a real, thick disk only those that
-  also line up in height are) times its radius at rock density:
+  collision radius is "Debris size ×" (`physics.debrisSize`, 100 by default) times its radius at rock density:
   it stands for a swarm of rocks, and at ×1 they would almost never meet. Debris is drawn at that size, so
-  what touches looks it. Merged debris stays debris (a planetesimal keeps its collision size, far larger than
+  what touches looks it; it merges only once the centers are closer than `physics.debrisContact` (0.5) of
+  that: the simulations are flat, so every close pass in the plane is a hit, where in a real, thick disk only
+  those that also line up in height are. Merged debris stays debris (a planetesimal keeps its collision size, far larger than
   a planet's radius) and is drawn more and more like a planet from 10× the scenario's typical mass to 1000×.
 - Particles (a galaxy's stars) never merge with each other.
 - Two scenarios are made for it: **Debris disk** (the spiral galaxy's disk as debris around a 1-Sun star) and

@@ -39,7 +39,7 @@ struct Params {
   sources: u32,
   merge: u32,      // 1: overlapping real bodies merge (and debris and particles, below)
   debrisScale: f32, // debris collision radius: this × its radius at rock density
-  _planetMass: f32,
+  contact: f32,    // debris touches at this share of its collision radius (flat simulations merge too easily)
   hashSize: u32,   // cells of the debris hash grid (a power of 2)
 };
 
@@ -316,7 +316,7 @@ fn find(@builtin(global_invocation_id) gid: vec3u) {
   let w = vel[i].w;
   let kind = bodyKind(w);
   if (w < -0.5 || p.w <= 0.0 || kind > DEBRIS) { return; }
-  let ri = select(0.0, debrisRadius(p), kind == DEBRIS);
+  let ri = select(0.0, params.contact * debrisRadius(p), kind == DEBRIS);
   var best = -1;
   // accretion: the heaviest real body it is inside
   let nr = min(atomicLoad(&counters.count), RMAX);
@@ -354,7 +354,7 @@ fn find(@builtin(global_invocation_id) gid: vec3u) {
             let ju = u32(j);
             if (ju != i && heavierBody(ju, i)) {
               let q = pos[ju];
-              let reach = ri + debrisRadius(q);
+              let reach = ri + params.contact * debrisRadius(q);
               let d = q.xyz - p.xyz;
               if (dot(d, d) < reach * reach && (best < 0 || heavierBody(ju, u32(best)))) { best = j; }
             }

@@ -70,7 +70,7 @@ export class BodySoftening {
   // ui: softening, bodySoftening (k), collisions (merge on contact: real bodies, and debris and
   // particles, see body_softening.wgsl), debrisSize, G; units; count, sources; hs: > 0 when the
   // solver uses the cubic spline with this support (TreePM).
-  configure({ softening, bodySoftening, collisions, debrisSize = 50, G, units, count, sources = count, hs = 0 }) {
+  configure({ softening, bodySoftening, collisions, debrisSize = 100, G, units, count, sources = count, hs = 0 }) {
     this.active = (bodySoftening > 0 || !!collisions) && count > 0;
     this.merging = !!collisions;
     if (!this.active) return;
@@ -86,6 +86,7 @@ export class BodySoftening {
     u[7] = sources;
     u[8] = collisions ? 1 : 0;
     f[9] = debrisSize;
+    f[10] = Settings.physics.debrisContact;
     if (collisions) this.ensure(count);
     u[11] = this.hashSize || 1024;
     this.device.queue.writeBuffer(this.params, 0, this.data);
@@ -182,7 +183,7 @@ export function radiusOf(pos, vel, i, units) {
 // velocity factor). Returns the number of bodies merged away.
 // debris: also check particles and debris this step (the CPU pages do it every few steps: at
 // 65K bodies the grid search costs about as much as a step).
-export function correctCpu(pos, vel, n, { softening, bodySoftening: k, collisions, debrisSize = 50, G, units, dt, kick, debris = true }) {
+export function correctCpu(pos, vel, n, { softening, bodySoftening: k, collisions, debrisSize = 100, G, units, dt, kick, debris = true }) {
   if (!(k > 0) && !collisions) return 0;
   const eps2 = Math.max(softening * softening, 1e-12);
   const real = [];
@@ -200,7 +201,7 @@ export function correctCpu(pos, vel, n, { softening, bodySoftening: k, collision
 const ROCK_AU = 3.617e-3; // radius in AU of 1 solar mass at rock density
 function mergeDebrisCpu(pos, vel, n, real, { debrisSize, units }) {
   const mUnit = units?.mass ?? 1, lAU = units?.lengthAU ?? 1;
-  const rk = (debrisSize * ROCK_AU) / lAU;
+  const rk = (debrisSize * Settings.physics.debrisContact * ROCK_AU) / lAU; // the contact radius (debrisContact)
   const heavier = (a, b) => pos[4 * a + 3] > pos[4 * b + 3] || (pos[4 * a + 3] === pos[4 * b + 3] && a < b);
   // debris radii, and the largest
   const rad = new Float64Array(n);

@@ -61,7 +61,8 @@ const CONTROLS = {
     default: 'With Merge on contact: the collision size of debris, as a multiple of its size at rock density. Debris '
       + 'touching heavier debris merges into it (it can grow into a planet), and debris and particles inside a planet, star '
       + 'or black hole are swallowed. A debris body stands for a swarm of rocks, so its collision size is a choice: at ×1 '
-      + 'they would almost never meet. Log scale.',
+      + 'they would almost never meet. It merges only once overlapping by half (the simulation is flat: in 3D most passes '
+      + 'would miss in height). Log scale.',
     'webgl.html': 'With Merge on contact: the collision size of debris (a multiple of its size at rock density) when a planet, '
       + 'star or black hole swallows it. In WebGL2 debris doesn\'t merge with other debris (that needs a neighbor search '
       + 'WebGL2 has no good way to do). Log scale.',

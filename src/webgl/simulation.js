@@ -6,6 +6,7 @@
 // all-pairs page: Plummer softening, kick then drift, fixed step.
 
 import { radiusOf } from '../bodysoftening.js';
+import { Settings } from '../settings.js';
 
 export const W = 256; // bodies per texture row
 export const REAL_MAX = 64; // real bodies (planets, stars, black holes) with per-body softening
@@ -36,7 +37,7 @@ uniform float realRadius[${REAL_MAX}];
 uniform float bodySoft;
 uniform int collisions; // 1: real bodies that touch merge (src/shaders/body_softening.wgsl has the rules),
                         // and they swallow the particles and debris inside them (accretion)
-uniform float debrisSize, massUnit, lengthAU;
+uniform float debrisSize, debrisContact, massUnit, lengthAU;
 layout(location = 0) out vec4 posOut;
 
 vec4 realPos(int k) { int j = realIndex[k]; return texelFetch(posTex, ivec2(j % ${W}, j / ${W}), 0); }
@@ -61,7 +62,8 @@ int absorberOf(int t) {
   }
   return best;
 }
-float debrisRadius(float m) { return debrisSize * 3.617e-3 * pow(max(m * massUnit, 0.0), 1.0 / 3.0) / lengthAU; }
+// the contact radius of debris (physics.debrisContact × its collision size)
+float debrisRadius(float m) { return debrisContact * debrisSize * 3.617e-3 * pow(max(m * massUnit, 0.0), 1.0 / 3.0) / lengthAU; }
 // The list slot of the real body that swallows a particle or debris body (p, type), -1 none:
 // the heaviest one it is inside (the real body's radius plus, for debris, its own).
 int swallowerOf(vec4 p, float type) {
@@ -346,6 +348,7 @@ export class WebGLSimulation {
     gl.uniform1f(u.bodySoft, bodySoftening);
     gl.uniform1i(u.collisions, collisions ? 1 : 0);
     gl.uniform1f(u.debrisSize, debrisSize);
+    gl.uniform1f(u.debrisContact, Settings.physics.debrisContact);
     gl.uniform1f(u.massUnit, this.units?.mass ?? 1);
     gl.uniform1f(u.lengthAU, this.units?.lengthAU ?? 1);
     gl.uniform1i(u.realCount, this.real.length);
