@@ -5,11 +5,23 @@
 //   Body      press to place, drag to set the velocity vector, release to add
 //   Brush     paint many light bodies while dragging (still, thrown along the
 //             stroke, or swirling around the brush)
-//   Galaxy    stamp a small galaxy (heavy core + disk); drag sets its velocity
+//   Galaxy    stamp a small galaxy (black-hole core + disk); drag sets its velocity
+//
+// Body and Brush have a type (star, planet, black hole, debris, particle): it
+// only changes how bodies are drawn (size and color follow type and mass).
 //
 // The page supplies onAdd(pos, vel): Float32Arrays of (x, y, z, m) and
 // (vx, vy, vz, w), 4 floats per new body. An overlay canvas shows previews.
-import { makeGalaxy } from './presets.js';
+import { makeGalaxy, TYPE } from './presets.js';
+
+// Body types (drawing only; stored in vel.w).
+const TYPES = [
+  [String(TYPE.star), 'Star'],
+  [String(TYPE.planet), 'Planet'],
+  [String(TYPE.hole), 'Black hole'],
+  [String(TYPE.debris), 'Debris'],
+  [String(TYPE.particle), 'Particle'],
+];
 
 const TOOLS = [
   { id: 'navigate', name: 'Navigate', key: '1' },
@@ -18,16 +30,57 @@ const TOOLS = [
   { id: 'galaxy', name: 'Galaxy', key: '4' },
 ];
 
+// Masses are in solar masses (G = 1) everywhere, so they compare directly.
+// Quick references shown under every mass slider:
+const MASS_REFS = [
+  { sym: '☾', name: 'Moon', m: 3.6943e-8 },
+  { sym: '⊕', name: 'Earth', m: 3.0035e-6 },
+  { sym: '♃', name: 'Jupiter', m: 9.5479e-4 },
+  { sym: '☉', name: 'Sun', m: 1 },
+];
+const EARTH = 3.0035e-6, JUPITER = 9.5479e-4;
+
+// Mass in the most familiar unit: Moons for small bodies, Earths up to Saturn,
+// Jupiters up to the hydrogen-burning limit (0.08 Suns, where stars begin), then Suns.
+const MOON = 3.6943e-8;
+function describeMass(m) {
+  const units = m < 0.05 * EARTH ? ['Moon', MOON] : m < 110 * EARTH ? ['Earth', EARTH] : m < 0.08 ? ['Jupiter', JUPITER] : ['Sun', 1];
+  const v = m / units[1];
+  const text = v >= 100 ? Math.round(v).toLocaleString() : v >= 9.95 ? v.toFixed(0) : v >= 0.995 ? v.toFixed(1) : v.toPrecision(2);
+  return `≈ ${text} ${units[0]}${text === '1.0' ? '' : 's'}`;
+}
+
+// "Like ..." presets of the Body tool: type and mass together.
+const BODY_PRESETS = [
+  { name: 'Moon', type: TYPE.planet, m: 3.6943e-8 },
+  { name: 'Mercury', type: TYPE.planet, m: 1.6601e-7 },
+  { name: 'Mars', type: TYPE.planet, m: 3.2272e-7 },
+  { name: 'Earth', type: TYPE.planet, m: 3.0035e-6 },
+  { name: 'Neptune', type: TYPE.planet, m: 5.1514e-5 },
+  { name: 'Saturn', type: TYPE.planet, m: 2.8589e-4 },
+  { name: 'Jupiter', type: TYPE.planet, m: 9.5479e-4 },
+  { name: 'Brown dwarf (40 Jupiters)', type: TYPE.star, m: 0.038 },
+  { name: 'Red dwarf (0.2 Suns)', type: TYPE.star, m: 0.2 },
+  { name: 'Sun', type: TYPE.star, m: 1 },
+  { name: 'Blue star (10 Suns)', type: TYPE.star, m: 10 },
+  { name: 'Stellar black hole (10 Suns)', type: TYPE.hole, m: 10 },
+  { name: 'Massive black hole (1000 Suns)', type: TYPE.hole, m: 1000 },
+];
+
 // Parameters per tool. log: the slider moves the exponent (value = 10^slider).
+// mass: show the mass references and a "≈ ..." readout under the slider.
 const PARAMS = {
   body: [
-    { id: 'mass', label: 'Mass', log: true, min: -6, max: 1, step: 0.05, value: -1 },
+    { id: 'like', label: 'Like', options: [['', 'Custom'], ...BODY_PRESETS.map((b, i) => [String(i), b.name])], value: '', title: 'Sets type and mass together' },
+    { id: 'type', label: 'Type', options: TYPES, value: String(TYPE.star), title: 'How it is drawn: size and color follow the type and mass' },
+    { id: 'mass', label: 'Mass', log: true, mass: true, min: -9, max: 4, step: 0.05, value: -1, title: 'Solar masses (G = 1): Moon 3.7e−8, Earth 3e−6, Jupiter 9.5e−4, Sun 1' },
     { id: 'velScale', label: 'Velocity ×', min: 0, max: 4, step: 0.05, value: 1, title: 'Speed per world unit of drag' },
   ],
   brush: [
+    { id: 'type', label: 'Type', options: TYPES, value: String(TYPE.particle) },
     { id: 'radius', label: 'Radius', log: true, min: -2.5, max: 0, step: 0.05, value: -1 },
     { id: 'rate', label: 'Bodies/s', log: true, min: 0.5, max: 4.3, step: 0.05, value: 2.7 },
-    { id: 'mass', label: 'Mass each', log: true, min: -8, max: -2, step: 0.05, value: -5 },
+    { id: 'mass', label: 'Mass each', log: true, mass: true, min: -9, max: -1, step: 0.05, value: -5, title: 'Solar masses (G = 1)' },
     { id: 'mode', label: 'Velocity', options: [['still', 'Still'], ['stroke', 'Along stroke'], ['swirl', 'Swirl']], value: 'stroke' },
     { id: 'amount', label: 'Amount', min: 0, max: 4, step: 0.05, value: 1, title: 'Stroke: × mouse speed. Swirl: tangential speed at the brush edge.' },
     { id: 'jitter', label: 'Jitter', min: 0, max: 0.5, step: 0.01, value: 0.02, title: 'Random velocity added to every body' },
@@ -58,6 +111,11 @@ const CSS = `
 #tools input[type=range] { width: 100%; accent-color: #8ab4ff; }
 #tools select { background: #262a36; color: #eee; border: 1px solid #3a3f4e; border-radius: 4px; padding: 2px 4px; font: inherit; min-width: 0; width: 100%; }
 #tools .hint { color: #778; margin-top: 6px; }
+#tools .massinfo { display: flex; align-items: center; gap: 4px; margin: -2px 0 6px 0; color: #9ab; }
+#tools .massinfo button { background: #262a36; color: #ddd; border: 1px solid #3a3f4e; border-radius: 4px;
+  padding: 0 5px; font: 13px/18px system-ui, sans-serif; cursor: pointer; }
+#tools .massinfo button:hover { background: #31364a; }
+#tools .massinfo span { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 #overlay { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
 `;
 
@@ -153,7 +211,17 @@ export class Toolset {
       row.className = 'trow two';
       const sel = document.createElement('select');
       for (const [v, text] of p.options) sel.add(new Option(text, v, false, v === this.values[tool][p.id]));
-      sel.addEventListener('change', () => (this.values[tool][p.id] = sel.value));
+      sel.addEventListener('change', () => {
+        this.values[tool][p.id] = sel.value;
+        if (p.id === 'like' && sel.value !== '') {
+          const b = BODY_PRESETS[Number(sel.value)];
+          this.values[tool].type = String(b.type);
+          this.values[tool].mass = Math.log10(b.m);
+          this.select(tool); // redraw the rows with the new values
+        } else if (p.id === 'type' && 'like' in this.values[tool]) {
+          this.unlike(tool);
+        }
+      });
       row.append(label, sel);
       return row;
     }
@@ -161,14 +229,50 @@ export class Toolset {
     const input = Object.assign(document.createElement('input'), { type: 'range', min: p.min, max: p.max, step: p.step });
     input.value = this.values[tool][p.id];
     const out = document.createElement('output');
-    const show = () => (out.textContent = fmt(this.param(tool, p.id)));
+    let approx = null;
+    const show = () => {
+      out.textContent = fmt(this.param(tool, p.id));
+      if (approx) approx.textContent = describeMass(this.param(tool, p.id));
+    };
     input.addEventListener('input', () => {
       this.values[tool][p.id] = parseFloat(input.value);
+      if (p.mass) this.unlike(tool);
       show();
     });
-    show();
     row.append(label, input, out);
-    return row;
+    if (!p.mass) {
+      show();
+      return row;
+    }
+    // Mass cheat sheet: quick buttons for familiar masses + the current mass in familiar units.
+    const info = document.createElement('div');
+    info.className = 'massinfo';
+    for (const ref of MASS_REFS) {
+      const b = document.createElement('button');
+      b.textContent = ref.sym;
+      b.title = `${ref.name}: ${fmt(ref.m)} solar masses`;
+      b.addEventListener('click', () => {
+        this.values[tool][p.id] = Math.min(Math.max(Math.log10(ref.m), p.min), p.max);
+        input.value = this.values[tool][p.id];
+        this.unlike(tool);
+        show();
+      });
+      info.appendChild(b);
+    }
+    approx = document.createElement('span');
+    info.appendChild(approx);
+    show();
+    const box = document.createElement('div');
+    box.append(row, info);
+    return box;
+  }
+
+  // A manual change of type or mass means the body is no longer "like" a preset.
+  unlike(tool) {
+    if (!('like' in this.values[tool]) || this.values[tool].like === '') return;
+    this.values[tool].like = '';
+    const sel = this.paramBox.querySelector('select');
+    if (sel) sel.value = '';
   }
 
   // Parameter value with log scale applied.
@@ -259,7 +363,7 @@ export class Toolset {
   addBody(start, end) {
     const k = this.param('body', 'velScale');
     const pos = new Float32Array([start[0], start[1], 0, this.param('body', 'mass')]);
-    const vel = new Float32Array([(end[0] - start[0]) * k, (end[1] - start[1]) * k, 0, 0]);
+    const vel = new Float32Array([(end[0] - start[0]) * k, (end[1] - start[1]) * k, 0, Number(this.param('body', 'type'))]);
     this.onAdd(pos, vel);
   }
 
@@ -301,6 +405,7 @@ export class Toolset {
     const mode = this.param('brush', 'mode');
     const amount = this.param('brush', 'amount');
     const jitter = this.param('brush', 'jitter');
+    const type = Number(this.param('brush', 'type'));
     const pos = new Float32Array(4 * count);
     const vel = new Float32Array(4 * count);
     for (let i = 0; i < count; i++) {
@@ -318,7 +423,7 @@ export class Toolset {
       }
       const g = () => jitter * Math.sqrt(-2 * Math.log(Math.max(Math.random(), 1e-12))) * Math.cos(2 * Math.PI * Math.random());
       pos.set([cx + dx, cy + dy, 0, m], 4 * i);
-      vel.set([vx + g(), vy + g(), 0, 0], 4 * i);
+      vel.set([vx + g(), vy + g(), 0, type], 4 * i);
     }
     this.onAdd(pos, vel);
   }

@@ -25,8 +25,12 @@ Six pages:
 The tool panel (top right, `src/tools.js`) adds bodies while the simulation runs:
 
 - **Navigate** (1): drag pans, wheel zooms. Right/middle-drag pans in every tool.
-- **Body** (2): press to place, drag to set the velocity vector, release to add. Mass from 10⁻⁶ to 10
-  (log slider); bodies above 50× the typical mass are drawn (and, where it matters, treated) as heavy.
+- **Body** (2): press to place, drag to set the velocity vector, release to add. **Like** presets set type
+  and mass together (Moon … Jupiter, brown/red dwarf, Sun, blue star, stellar and massive black holes);
+  or pick a type and a mass from 10⁻⁹ to 10⁴ solar masses (log slider). Under every mass slider, ☾ ⊕ ♃ ☉
+  set the Moon's, Earth's, Jupiter's or the Sun's mass, and a readout gives the mass in familiar units
+  ("≈ 95 Earths", "≈ 40 Jupiters", "≈ 0.20 Suns"). Bodies above 50× the typical mass are treated as heavy
+  where the solver cares.
 - **Brush** (3): paint light bodies while dragging: radius, rate, mass each, velocity (still, thrown along
   the stroke, or swirling around the brush), amount and random jitter.
 - **Galaxy** (4): stamp a galaxy (core + exponential disk on circular orbits): bodies, radius, core and
@@ -36,6 +40,31 @@ Simulations keep spare capacity (doubling), so adding is a write at the end of t
 (`src/append.js`). Solvers that need heavy bodies first (all-pairs "heavy only", particle-mesh direct
 sums) get a new heavy body at index `heavy`; the body there moves to the end. CPU workers get memory for
 the capacity and the current count with every step.
+
+## Body types and the solar system
+
+Each body has a type in `vel.w` (every solver carries it along untouched); it only changes drawing
+(`src/shaders/particles.wgsl`):
+
+| Type | Drawn as | Radius |
+|---|---|---|
+| particle | dot colored by speed | fixed |
+| debris | small dim speck | fixed |
+| planet | disk with limb darkening; rocky / ice giant / gas giant colors by mass | fit through the solar system: rocky ∝ M^0.28, Neptune-like ∝ M^0.55, gas giants ~12 Earth radii |
+| star | disk + glow; color by temperature (T ∝ m^0.5, red dwarf → blue giant) | main sequence: ∝ m^0.8 below 1 solar mass, ∝ m^0.57 above |
+| black hole | accretion ring around a dark center | ∝ m^(1/3) (the horizon is far below a pixel) |
+
+Radii are physical in AU and solar masses (G = 1), scaled by **Size ×** (×1 = true scale). Bodies smaller
+than a few pixels are drawn at a minimum size ∝ radius^(1/3), the same rule for every type, so the drawn
+order always follows the real sizes (Sun 11.5 px > Jupiter 5.5 > Saturn 5.2 > Neptune 3.8 > Earth 2.4 >
+Mercury 1.8 at point size 1.5), just compressed. The Body and Brush tools have a type; stamped galaxies get a black-hole core.
+
+**Solar system** scenario: the Sun, the 8 planets, Pluto and the Moon from J2000 mean orbital elements
+(Kepler's equation → positions and velocities, flattened to the ecliptic), plus asteroid-belt and
+Kuiper-belt debris. Units: AU, solar masses, G = 1, so one time unit is 1/(2π) year; sim time is shown in
+years. dt = 0.002 (~0.12 days, ~230 steps per lunar orbit), softening 10⁻⁵ AU. Checked over one sidereal
+year: Earth returns within 0.004 AU, the Moon stays at 0.0027 AU, Jupiter moves 32.7° (near perihelion).
+On the all-pairs page it runs in heavy-only mode (the belts barely weigh anything).
 
 ## Barnes–Hut (`bh.html`)
 

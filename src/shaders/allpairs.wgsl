@@ -72,8 +72,9 @@ fn main(@builtin(workgroup_id) wid: vec3u,
   for (var b = 0u; b < BPT; b++) {
     let i = base + b * WG;
     if (i < n) {
-      let v = vel[i].xyz + a[b] * kick;
-      vel[i] = vec4f(v, 0.0);
+      let vi = vel[i];
+      let v = vi.xyz + a[b] * kick;
+      vel[i] = vec4f(v, vi.w); // w: body type (drawing only), carried along
       posOut[i] = vec4f(p[b].xyz + v * params.dt, p[b].w);
     }
   }

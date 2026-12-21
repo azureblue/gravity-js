@@ -61,10 +61,11 @@
   <div class="row two"><label for="grid" title="Long-range mesh cells per side. The split scale is max(1.25 cells, 2.5 × softening); the tree handles everything within 5 split scales.">Grid</label>
     <select id="grid"><option>128</option><option selected>256</option><option>512</option></select></div>
   <div class="row"><label for="theta" title="Opening angle of the short-range tree walk. Measured rms force error (20K clustered bodies, softening 0.02): 0.7% at θ=0.6, 2% at θ=0.8, 2.6% at θ=1.0 — about a third of plain Barnes–Hut at the same θ.">θ (accuracy)</label><input id="theta" type="range" min="0.2" max="1.2" step="0.05" value="0.8"><output></output></div>
-  <div class="row"><label for="softening">Softening</label><input id="softening" type="range" min="0.001" max="0.1" step="0.001"><output></output></div>
+  <div class="row"><label for="softening">Softening</label><input id="softening" type="range" min="-6" max="-0.5" step="0.05" data-log title="Log scale: galaxies ~0.02, the Earth–Moon system ~1e−5"><output></output></div>
   <div class="row"><label for="G">G</label><input id="G" type="range" min="0.1" max="5" step="0.1" value="1"><output></output></div>
   <div class="row"><label for="brightness">Brightness</label><input id="brightness" type="range" min="0.05" max="4" step="0.05" value="1"><output></output></div>
   <div class="row"><label for="size">Point size</label><input id="size" type="range" min="0.5" max="6" step="0.25" value="1.5"><output></output></div>
+  <div class="row"><label for="sizeExp" title="Physical radii of planets, stars and black holes are multiplied by this (×1 = true scale: real bodies are tiny next to their orbits). Bodies smaller than a few pixels are drawn at a minimum size that still grows with mass.">Size ×</label><input id="sizeExp" type="range" min="0" max="4" step="0.05" value="0"><output></output></div>
   <div class="row two"><label for="trails">Trails</label><input id="trails" type="checkbox"></div>
   <div class="row"><label for="trailFade">Trail length</label><input id="trailFade" type="range" min="0.5" max="0.99" step="0.01" value="0.9"><output></output></div>
   <div id="stats"></div>

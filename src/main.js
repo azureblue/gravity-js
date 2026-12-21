@@ -8,6 +8,12 @@ import { Toolset } from './tools.js';
 
 const $ = (id) => document.getElementById(id);
 
+// Sim time in the scenario's unit, if it has one (the solar system: years).
+let timeUnit = null;
+function formatTime(t) {
+  return timeUnit ? `${(t * timeUnit.scale).toFixed(3)} ${timeUnit.name}` : t.toFixed(2);
+}
+
 function fail(msg) {
   const el = $('error');
   el.textContent = msg;
@@ -64,6 +70,7 @@ async function init() {
     G: 1,
     brightness: 1,
     size: 1.5,
+    sizeExp: 0, // Size ×: 10^sizeExp
     trails: false,
     trailFade: 0.9,
     paused: false,
@@ -75,23 +82,25 @@ async function init() {
   const presetSel = $('preset');
   for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
 
-  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toFixed(3), budget: (v) => `${v} ms` };
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), budget: (v) => `${v} ms` , sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
     const out = input.nextElementSibling;
+    const log = input.dataset.log !== undefined;
     const show = () => (out.textContent = (fmt[id] ?? ((v) => String(v)))(ui[id]));
-    input.value = ui[id];
-    show();
-    input.addEventListener('input', () => {
-      ui[id] = parseFloat(input.value);
-      show();
-    });
-    return () => {
-      input.value = ui[id];
+    const sync = () => {
+      input.value = log ? Math.log10(ui[id]) : ui[id];
       show();
     };
+    sync();
+    input.addEventListener('input', () => {
+      ui[id] = log ? 10 ** parseFloat(input.value) : parseFloat(input.value);
+      show();
+    });
+    return sync;
   }
-  const refresh = ['dt', 'substeps', 'budget', 'softening', 'G', 'brightness', 'size', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'budget', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   function reset({ fromPreset = true } = {}) {
@@ -109,6 +118,7 @@ async function init() {
     renderer.bindSimulation(sim);
     massRef = data.massRef;
     speedScale = p.speedScale;
+    timeUnit = p.timeUnit ?? null;
   }
 
   function setPaused(v) {
@@ -122,6 +132,13 @@ async function init() {
 
   presetSel.addEventListener('change', () => {
     ui.preset = presetSel.value;
+    // Scenarios whose light bodies barely weigh anything run in heavy-only mode.
+    const heavyOnly = !!PRESETS[ui.preset].heavyOnly;
+    if (heavyOnly !== ui.heavyOnly) {
+      ui.heavyOnly = heavyOnly;
+      $('mode').value = heavyOnly ? 'heavy' : 'all';
+      updateCountOptions();
+    }
     reset();
   });
   $('count').addEventListener('change', (e) => {
@@ -259,6 +276,7 @@ async function init() {
       brightness: 0.35 * ui.brightness * Math.sqrt(16384 / sim.count),
       speedScale,
       massRef,
+      sizeScale: 10 ** ui.sizeExp,
       trails: ui.trails,
       trailFade: ui.trailFade,
       timer,
@@ -296,7 +314,7 @@ async function init() {
             `Step cost    ${timer.stepMs.toFixed(2)} ms\n`
           : 'GPU timing   unavailable\n') +
         `Kernel       ${kernelChoice === 'auto' ? tuner.status : kernels[+kernelChoice].label}\n` +
-        `Sim time     ${sim.time.toFixed(2)}`;
+        `Sim time     ${formatTime(sim.time)}`;
       frames = 0;
       stepsSinceStats = 0;
       worstFrame = 0;

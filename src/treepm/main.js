@@ -10,6 +10,12 @@ import { Toolset } from '../tools.js';
 
 const $ = (id) => document.getElementById(id);
 
+// Sim time in the scenario's unit, if it has one (the solar system: years).
+let timeUnit = null;
+function formatTime(t) {
+  return timeUnit ? `${(t * timeUnit.scale).toFixed(3)} ${timeUnit.name}` : t.toFixed(2);
+}
+
 // Timer pairs (first step of a frame): 0 tree, 1 PM deposit, 2 PM FFT, 3 short range + integrate; 4 render.
 const TIMER_TREE = 0, TIMER_DEPOSIT = 1, TIMER_FFT = 2, TIMER_FORCE = 3, TIMER_RENDER = 4;
 // The long-range grid covers a square this many times the preset's view height.
@@ -72,6 +78,7 @@ async function init() {
     G: 1,
     brightness: 1,
     size: 1.5,
+    sizeExp: 0, // Size ×: 10^sizeExp
     trails: false,
     trailFade: 0.9,
     paused: false,
@@ -83,23 +90,25 @@ async function init() {
   for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
   $('count').value = String(ui.count);
 
-  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toFixed(3), budget: (v) => `${v} ms`, theta: (v) => v.toFixed(2) };
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), budget: (v) => `${v} ms`, theta: (v) => v.toFixed(2) , sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
     const out = input.nextElementSibling;
+    const log = input.dataset.log !== undefined;
     const show = () => (out.textContent = (fmt[id] ?? ((v) => String(v)))(ui[id]));
-    input.value = ui[id];
-    show();
-    input.addEventListener('input', () => {
-      ui[id] = parseFloat(input.value);
-      show();
-    });
-    return () => {
-      input.value = ui[id];
+    const sync = () => {
+      input.value = log ? Math.log10(ui[id]) : ui[id];
       show();
     };
+    sync();
+    input.addEventListener('input', () => {
+      ui[id] = log ? 10 ** parseFloat(input.value) : parseFloat(input.value);
+      show();
+    });
+    return sync;
   }
-  const refresh = ['dt', 'substeps', 'budget', 'theta', 'softening', 'G', 'brightness', 'size', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'budget', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   function reset({ fromPreset = true } = {}) {
@@ -116,6 +125,7 @@ async function init() {
     renderer.bindSimulation(sim);
     massRef = data.massRef;
     speedScale = p.speedScale;
+    timeUnit = p.timeUnit ?? null;
     timer.ms.fill(0); // step cost changed: re-measure
     timer.resetStepCost();
     tuner.reset();
@@ -237,6 +247,7 @@ async function init() {
       brightness: 0.35 * ui.brightness * Math.sqrt(16384 / sim.count),
       speedScale,
       massRef,
+      sizeScale: 10 ** ui.sizeExp,
       trails: ui.trails,
       trailFade: ui.trailFade,
       timer,
@@ -283,7 +294,7 @@ async function init() {
             `GPU busy     ${Math.min(100, (busy * fps) / 10).toFixed(0)} %\n`
           : 'GPU timing   unavailable\n') +
         `Short walk   ${tuner.status}\n` +
-        `Sim time     ${sim.time.toFixed(2)}`;
+        `Sim time     ${formatTime(sim.time)}`;
       frames = 0;
       stepsSinceStats = 0;
       worstFrame = 0;

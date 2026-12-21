@@ -16,6 +16,12 @@ import { Autotuner } from '../autotune.js';
 
 const $ = (id) => document.getElementById(id);
 
+// Sim time in the scenario's unit, if it has one (the solar system: years).
+let timeUnit = null;
+function formatTime(t) {
+  return timeUnit ? `${(t * timeUnit.scale).toFixed(3)} ${timeUnit.name}` : t.toFixed(2);
+}
+
 function fail(msg) {
   const el = $('error');
   el.textContent = msg;
@@ -79,6 +85,7 @@ async function init() {
     G: 1,
     brightness: 1,
     size: 1.5,
+    sizeExp: 0, // Size ×: 10^sizeExp
     trails: false,
     trailFade: 0.9,
     paused: false,
@@ -90,23 +97,25 @@ async function init() {
   for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
   for (let t = 1; t <= cores; t++) $('threads').add(new Option(String(t), String(t), false, t === ui.threads));
 
-  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toFixed(3), theta: (v) => v.toFixed(2) };
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), theta: (v) => v.toFixed(2) , sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
     const out = input.nextElementSibling;
+    const log = input.dataset.log !== undefined;
     const show = () => (out.textContent = (fmt[id] ?? ((v) => String(v)))(ui[id]));
-    input.value = ui[id];
-    show();
-    input.addEventListener('input', () => {
-      ui[id] = parseFloat(input.value);
-      show();
-    });
-    return () => {
-      input.value = ui[id];
+    const sync = () => {
+      input.value = log ? Math.log10(ui[id]) : ui[id];
       show();
     };
+    sync();
+    input.addEventListener('input', () => {
+      ui[id] = log ? 10 ** parseFloat(input.value) : parseFloat(input.value);
+      show();
+    });
+    return sync;
   }
-  const refresh = ['dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Simulation state (CPU side) ----------
@@ -242,6 +251,7 @@ async function init() {
     vel = data.vel;
     massRef = data.massRef;
     speedScale = p.speedScale;
+    timeUnit = p.timeUnit ?? null;
     simTime = 0;
 
     view.count = n;
@@ -419,6 +429,7 @@ async function init() {
       brightness: 0.35 * ui.brightness * Math.sqrt(16384 / n),
       speedScale,
       massRef,
+      sizeScale: 10 ** ui.sizeExp,
       trails: ui.trails,
       trailFade: ui.trailFade,
     });
@@ -442,7 +453,7 @@ async function init() {
         `  forces     ${forceMs.toFixed(2)} ms (slowest worker)\n` +
         `Per body     ${interactionsPerBody.toFixed(0)} interactions\n` +
         `Variant      ${tuner.status}\n` +
-        `Sim time     ${simTime.toFixed(2)}`;
+        `Sim time     ${formatTime(simTime)}`;
       frames = 0;
       stepsSinceStats = 0;
       lastStats = now;
