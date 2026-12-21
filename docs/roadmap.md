@@ -5,8 +5,9 @@ still open. Background on the adaptive integrator: [close-encounters.md](close-e
 
 ## Where things stand
 
-- Eight pages:
+- Nine pages:
   - solvers on the GPU (all pairs, Barnes–Hut, particle-mesh, TreePM)
+  - all pairs in WebGL2, for phones and browsers without WebGPU (fixed step)
   - solvers on the CPU (all pairs, Barnes–Hut)
   - the solvers take one global step for all bodies, shortened while real bodies (planets, stars,
     black holes) pass close (adaptive step, `src/stepcontrol.js`; dust is held to an energy budget and

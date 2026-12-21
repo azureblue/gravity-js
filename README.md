@@ -12,11 +12,13 @@ positions to its workers instead.
 
 Needs a WebGPU browser (Chrome/Edge 113+, recent Firefox/Safari). ES modules need a server, so opening the file directly won't work.
 
-Eight pages:
+Nine pages:
 - `index.html`: all-pairs O(N²) (exact; heavy-only mode for huge N).
 - `bh.html`: Barnes–Hut O(N log N), fully on the GPU (no CPU tree build).
 - `pm.html`: particle-mesh O(N + G² log G): FFT Poisson solver; millions of bodies, forces smoothed below ~2 cells.
 - `treepm.html`: TreePM: particle-mesh for long range + Barnes–Hut tree for short range (GADGET-style).
+- `webgl.html`: all-pairs in WebGL2, for browsers without WebGPU (most phones) and to compare with
+  `index.html` (see below).
 - `cpu.html`: all-pairs on the CPU: C++ compiled to WebAssembly SIMD, one Web Worker per core (WebGPU only draws).
 - `cpu-bh.html`: Barnes–Hut on the CPU, same setup.
 - `cpu-hhs.html`: adaptive time steps on the CPU (hierarchical integrator in WebAssembly, double precision), see
@@ -184,6 +186,27 @@ Accuracy vs spline-softened direct sums (20K clustered bodies, ε = 0.02, grid 2
 Speed vs Barnes–Hut at equal accuracy (GPU ms/step): ~2% error: BH 12.5 / TreePM 15.3 (65K),
 53 / 63 (262K); ~1% error: BH 27 / TreePM 17 (65K), 126 / 72 (262K).
 
+## WebGL2 all-pairs (`webgl.html`)
+
+The same all-pairs physics without compute shaders, the GPGPU way (`src/webgl/`):
+- The state lives in float textures (RGBA32F, 256 bodies per row): positions + masses, velocities + types.
+- A step is one full-screen draw into the other pair of textures (ping-pong, two render targets): one
+  fragment per body loops over every body with `texelFetch` and writes its new position and velocity.
+  No shared memory, so it leans on the texture cache.
+- Drawing is the WebGPU renderer ported to WebGL2 (instanced quads into a half-float target, trails,
+  tonemap), so bodies look the same.
+- Needs `EXT_color_buffer_float` (render to float textures): offered by current phones and desktops.
+- Auto steps uses `EXT_disjoint_timer_query_webgl2` where offered (stats: Step cost); phones usually
+  don't offer it, so steps are then added while the frame rate holds.
+- Fixed time step: the adaptive step chooses dt on the GPU with compute shaders.
+
+Against WebGPU on the same GPU (Intel HD 630, galaxy): 4096 bodies, both at the 4 steps/frame limit;
+16384 bodies, 9.1 G interactions/s in WebGL2 against 9.5 G/s with WebGPU's tiled compute kernel.
+Compare with the stats' Interactions line on both pages.
+
+On phones (all pages): the panels start hidden on narrow screens, the ☰ button shows them (one at a
+time), and two fingers pinch to zoom and pan.
+
 ## CPU all-pairs (`cpu.html`)
 
 `src/cpu/nbody.cpp`: freestanding C++ (no libc) compiled with clang to wasm32 + SIMD128, built with
@@ -281,7 +304,9 @@ compute vs. render, using timestamp queries.
   1 AU and 1 Sun (time unit 58 days), galaxies 10 kpc and 50 Myr (so 8.9×10¹⁰ Suns), the cold collapse
   10 pc and 1 Myr (2.2×10⁵ Suns). Times, lengths, speeds and masses are shown in them, with a scale bar;
   the tools' masses are real (a Sun weighs a Sun in any scenario).
-- `src/nav.js`: the Simulation drop-down (switches page, keeping the scenario and the URL's settings).
+- `src/nav.js`: the Simulation drop-down (switches page, keeping the scenario and the URL's settings), and
+  the panels button on phones.
+- `src/webgl/`: the WebGL2 all-pairs page (simulation in float textures, renderer, page script).
 - `src/help.js`: the panel's tooltips (every control, button and stats line; texts that differ by page are keyed by page).
 - `src/presets.js`: initial conditions (G = 1).
 - `src/timer.js`: GPU timestamp-query timing.

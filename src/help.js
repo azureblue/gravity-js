@@ -11,7 +11,7 @@ const CONTROLS = {
   sim: 'Which solver computes gravity. They differ in speed and accuracy, not in physics: '
     + 'All pairs is exact (every body pulls on every other); Barnes–Hut, particle-mesh and TreePM '
     + 'approximate distant bodies to handle many more; Adaptive steps resolves close passes precisely. '
-    + 'Switching keeps the scenario.',
+    + 'WebGL2 runs where WebGPU doesn\'t (most phones). Switching keeps the scenario.',
   adapter: 'The graphics card the page runs on. Browsers choose it themselves; this lists the ones that answered. '
     + 'Software rendering is ~100× slower.',
   preset: 'The starting system. Each has its own units: the solar system in AU and days, galaxies in '
@@ -35,9 +35,18 @@ const CONTROLS = {
     default: 'Simulation steps per displayed frame: more is faster simulated time. With Auto steps on, this is the most.',
     cpu: 'At most this many steps per displayed frame (fewer if the CPU is too slow for them).',
   },
-  budget: 'With Auto steps on: run only as many steps per frame as fit in this much GPU time. '
-    + 'Leave headroom (~10 ms at 60 Hz) or frames get dropped.',
-  auto: 'Choose the number of steps per frame from the measured GPU time (see GPU budget), so the picture stays smooth.',
+  budget: {
+    default: 'With Auto steps on: run only as many steps per frame as fit in this much GPU time. '
+      + 'Leave headroom (~10 ms at 60 Hz) or frames get dropped.',
+    'webgl.html': 'With Auto steps on: run only as many steps per frame as fit in this much GPU time, where the '
+      + 'browser can measure it (the stats show "Step cost"). Phones usually can\'t: then steps are added while '
+      + 'the frame rate holds, and this has no effect.',
+  },
+  auto: {
+    default: 'Choose the number of steps per frame from the measured GPU time (see GPU budget), so the picture stays smooth.',
+    'webgl.html': 'Choose the number of steps per frame automatically: from the measured GPU time where possible, '
+      + 'otherwise one more step at a time while the frame rate holds.',
+  },
   softening: 'Smooths gravity at very short distances: bodies closer than this pull less than 1/r² would say. '
     + 'Without it two point masses could pass arbitrarily close and get infinite pulls. '
     + 'Galaxies use a large value (a particle stands for many stars); the solar system a tiny one (~1500 km). Log scale.',

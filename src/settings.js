@@ -191,6 +191,17 @@ export const Settings = {
         boxScale: 1.6,
     },
 
+    // webgl.html: WebGL2 all pairs (runs where WebGPU doesn't, e.g. phones)
+    webgl: {
+        count: 4096,
+        // steps per frame (with autoSteps: at most)
+        substeps: 4,
+        // autoSteps: as many steps per frame as fit in this many ms of GPU time (measured with the timer
+        // extension; without it, steps are added while the frame rate holds)
+        budget: 10,
+        autoSteps: true,
+    },
+
     // cpu.html: WebAssembly all pairs
     cpuAllPairs: {
         count: 4096,

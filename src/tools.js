@@ -333,11 +333,20 @@ export class Toolset {
   bindInput() {
     const c = this.canvas;
     c.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Pointers down on the canvas (touch: two of them pinch to zoom and pan).
+    this.down = new Map();
     c.addEventListener('pointerdown', (e) => {
       try {
         c.setPointerCapture(e.pointerId);
       } catch {
         // some synthetic/pen pointers can't be captured; dragging still works inside the canvas
+      }
+      this.down.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.down.size >= 2) {
+        // a second finger: pinch (whatever the first one started is dropped)
+        this.action = { kind: 'pinch', ...this.pinchState() };
+        this.pointer = null;
+        return;
       }
       this.pointer = { x: e.clientX, y: e.clientY };
       const [wx, wy] = this.world(e);
@@ -359,8 +368,19 @@ export class Toolset {
       this.pointer = e.target === c || this.action ? { x: e.clientX, y: e.clientY } : null;
     });
     c.addEventListener('pointermove', (e) => {
-      this.pointer = { x: e.clientX, y: e.clientY };
+      if (this.down.has(e.pointerId)) this.down.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const a = this.action;
+      if (a?.kind === 'pinch') {
+        if (this.down.size < 2) return;
+        const now = this.pinchState();
+        const r = c.getBoundingClientRect();
+        if (a.d > 0 && now.d > 0) this.camera.zoomAt(a.mx - r.left, a.my - r.top, r.width, r.height, a.d / now.d);
+        this.camera.pan(now.mx - a.mx, now.my - a.my, c.clientWidth, c.clientHeight);
+        Object.assign(a, now);
+        this.onViewChange();
+        return;
+      }
+      this.pointer = { x: e.clientX, y: e.clientY };
       if (!a) return;
       if (a.kind === 'pan') {
         this.camera.pan(e.clientX - a.x, e.clientY - a.y, c.clientWidth, c.clientHeight);
@@ -372,7 +392,13 @@ export class Toolset {
       }
     });
     const end = (e) => {
+      this.down.delete(e.pointerId);
       const a = this.action;
+      if (a?.kind === 'pinch') {
+        // the pinch ends when a finger lifts; the other one does nothing until it lifts too
+        if (this.down.size < 2) this.action = this.down.size ? { kind: 'none' } : null;
+        return;
+      }
       this.action = null;
       c.classList.remove('dragging');
       if (!a || e.type === 'pointercancel') return;
@@ -400,6 +426,12 @@ export class Toolset {
       if (t) this.select(t.id);
       if (e.key === 'Escape') this.select('navigate');
     });
+  }
+
+  // Two touches: their distance and midpoint (CSS px).
+  pinchState() {
+    const [p, q] = [...this.down.values()];
+    return { d: Math.hypot(p.x - q.x, p.y - q.y), mx: (p.x + q.x) / 2, my: (p.y + q.y) / 2 };
   }
 
   // ---------- adding bodies ----------
