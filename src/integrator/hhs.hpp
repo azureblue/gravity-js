@@ -237,6 +237,11 @@ private:
     void evolve(const uint* set, uint n, State dt, uint steps, uint depth) {
         if (n == 0) return;
         if (depth > stats.deepest) stats.deepest = depth;
+        if (depth < 48) {
+            stats.levelSteps[depth] += steps;
+            stats.levelBodies[depth] += double(n) * steps;
+            if (n > stats.levelMax[depth]) stats.levelMax[depth] = n;
+        }
         if (n == 1) { // a lone body just drifts
             const uint i = set[0];
             b.x[i] += b.vx[i] * dt * steps; b.y[i] += b.vy[i] * dt * steps; b.z[i] += b.vz[i] * dt * steps;

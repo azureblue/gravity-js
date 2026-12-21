@@ -12,7 +12,7 @@ positions to its workers instead.
 
 Needs a WebGPU browser (Chrome/Edge 113+, recent Firefox/Safari). ES modules need a server, so opening the file directly won't work.
 
-Seven pages:
+Eight pages:
 - `index.html`: all-pairs O(N²) (exact; heavy-only mode for huge N).
 - `bh.html`: Barnes–Hut O(N log N), fully on the GPU (no CPU tree build).
 - `pm.html`: particle-mesh O(N + G² log G): FFT Poisson solver; millions of bodies, forces smoothed below ~2 cells.
@@ -21,6 +21,8 @@ Seven pages:
 - `cpu-bh.html`: Barnes–Hut on the CPU, same setup.
 - `cpu-hhs.html`: adaptive time steps on the CPU (hierarchical integrator in WebAssembly, double precision), see
   `docs/close-encounters.md`.
+- `hhs.html`: the same integrator on the GPU (64-bit fixed-point state, a tree for all bodies, direct sums
+  for the fast subsets); tests in `tests/hhs_gpu.html`.
 
 ## Settings
 
@@ -257,6 +259,9 @@ compute vs. render, using timestamp queries.
 - `serve.py`: static server with cross-origin isolation and no caching.
 - `docs/close-encounters.md`: why close passes eject bodies, how established codes handle it, and the chosen
   design (hierarchical Hamiltonian splitting) with its test results.
+- `src/hhs/`: the hierarchical integrator on the GPU (`simulation.js`: buffers and the schedule; `shaders/`:
+  fixed-point state, level kernels, the single-workgroup kernel for the deep levels, level 0's tree walk);
+  `tests/hhs_gpu.html`: its tests against `src/cpu/hhs.wasm`.
 - `src/integrator/hhs.hpp`: reference implementation of the hierarchical integrator (freestanding C++);
   `tests/`: native tests against the fixed-step leapfrog (`make -C tests && tests/hhs_tests`).
 - `src/main.js`: UI, input, main loop.

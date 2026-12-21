@@ -338,14 +338,83 @@ collision +20% (its cores' close particles), at the same energy drift, which the
 (The cold collapse drifts by 1% at θ = 0.5 with any step, fixed or adaptive, and by 0.2% at θ = 0.2:
 that is tree error, not time steps.)
 
+### Step 4: on the GPU (`hhs.html`, `src/hhs/`)
+
+The same scheme, entirely on the GPU, nothing read back while stepping.
+
+**Where the work is.** Per-level set sizes measured with the CPU integrator (16K bodies, the page's
+η and ε; level 0 is everything):
+
+| scenario | level 1 | 2 | 3 | 4 | 5–6 |
+|---|---|---|---|---|---|
+| galaxy | ~1270 | ~380 | ~110 | ~50 | |
+| collision | ~2250 | ~730 | ~270 | ~110 | ~50 |
+| protoplanetary | ~77 | ~20 | ~8 | ~8 | ~64 |
+| solar (1024) | ~40 | 2 | | | |
+| cold collapse | | | | | |
+
+Sets shrink 3–4× per level, and real scenarios recurse at most ~6 levels (about 50 level steps per base
+step). So:
+
+- **Level 0** (all bodies): a Barnes–Hut tree, built with the GPU Barnes–Hut page's kernels (Morton sort,
+  Karras radix tree, aggregation, ropes) over level 0 relative to its first member. The walk adds, as on
+  the CPU, a free-fall step for accepted nodes (at the nearest their bodies can be) and exact pair steps in
+  opened leaves; the slow members' pull on the fast ones comes from the same tree with the fast masses
+  zeroed. Below 2048 bodies: direct sums.
+- **The next few levels** (hundreds to thousands of bodies): direct sums over the level's members, each
+  kernel dispatched with sizes the GPU wrote (indirect dispatch), so an empty level costs next to
+  nothing and nothing is read back. Four threads per member, sources through workgroup memory.
+- **The rest** (a few hundred bodies at most): one dispatch of a single-workgroup kernel that runs the
+  remaining recursion with an explicit stack. How many levels go before it is chosen from the measured
+  sizes (the first level of at most 256 bodies).
+
+Levels live on one stack of slots (a level's fast set right after it), with per-level offsets and counts
+on the GPU; splits are stable (member order kept) prefix sums.
+
+**State in 64-bit fixed point** (units of 2⁻⁴⁴, range ±2¹⁹): additions are exact integer operations,
+which no shader compiler may reorder (double-float tricks rely on exact float rounding, which
+compilers are free to optimize away). Kicks add the float increment exactly; the drift multiplies the
+64-bit velocity by dt = q·2⁻ˢ (q a 24-bit integer: the step is quantized to that) in integer
+arithmetic, so a steady orbit doesn't repeat the same float rounding every step. Forces are float,
+relative to each level's first member, as the CPU's float-force build.
+
+**Pair steps only where they matter.** A cheap test without square roots: the free-fall time with the
+pair's η is η²r³/2μ squared, the fly-by time is never below ηr/|dv|, the symmetrization shortens by at
+most 1.5×. Pairs that fail it can't be below dt, so skipping their exact step changes no split. This
+halved the direct-sum cost.
+
+**Tests** (`tests/hhs_gpu.html`, through `serve.py`; `?only=name,...`):
+
+- the drift of a lone body is exact to 2⁻⁴⁵ per step;
+- e = 0.9 orbits: the same energy error as the CPU (6.5×10⁻⁶ vs 6.3×10⁻⁶, 9 levels deep);
+- the result is the same **bit for bit** whatever the number of separately dispatched levels (every
+  kernel sums the same terms in the same order, also with 4 threads per member: four partial sums
+  combined in a fixed order, which the single-workgroup kernel computes in one thread), and whatever
+  the batching of steps;
+- scenarios, 4096 bodies, |ΔE/E|:
+
+| | GPU tree | CPU tree | GPU direct | CPU direct (double) |
+|---|---|---|---|---|
+| galaxy, 100 steps | 1.7×10⁻⁵ | 1.4×10⁻⁵ | 2.0×10⁻⁶ | 2.0×10⁻⁶ |
+| collision, 50 steps | 9.8×10⁻⁶ | 7.7×10⁻⁵ | 1.7×10⁻⁶ | 1.7×10⁻⁶ |
+| protoplanetary, 100 steps | 1.9×10⁻⁷ | 1.5×10⁻⁷ | 2.5×10⁻⁷ | 1.0×10⁻¹⁰ |
+| solar (1024), 500 steps | 3.6×10⁻⁹ | 5.4×10⁻⁹ | 3.6×10⁻⁹ | 3.2×10⁻⁹ |
+
+(The protoplanetary disk's 10⁻¹⁰ needs double forces; the CPU's float tree is at the GPU's level.)
+
+**Speed** (Intel HD 630, 16K bodies, GPU time per base step): galaxy 11 ms (the CPU page on 4 threads:
+22 ms), collision 19 ms, protoplanetary ~14 ms; the solar system (1024) 1.7 ms. At 16K the collision's
+time goes mostly to its level 1 (~2500 bodies) by direct sums: a tree there (a build whose sizes come
+from the GPU) is the next step. Found on the way: leaf buckets of 1 body walk fastest and are as
+accurate; θ = 0.6 instead of 0.5 triples the galaxy's error.
+
 ### Next steps
 
 2. (rest) More of the step in parallel: the direct sums of mid-sized sets, gathers and kicks; the
    independent subsets of a level (connected components, as in Jänes et al. 2014) on different threads.
    (Done: the energy budget above resolves heavy pairs without shrinking the light particles' steps.)
-3. GPU: the outer level with the existing solvers; fast subsystems compacted (prefix sums), small ones
-   integrated in one workgroup relative to their center of mass (float32 precision), large ones through
-   the normal kernels.
+3. ~~GPU~~ (done, step 4). Next there: trees for the large fast sets (level 1 of a collision), and the
+   long-range part from the particle-mesh.
 4. Particle-mesh and TreePM: long-range force on the outer step only.
 5. Collisions: bodies merge when they overlap (radius from mass and type), conserving mass, momentum and
    center of mass. This also bounds how deep the recursion can go (two suns can't pass at 10⁻⁴ AU).

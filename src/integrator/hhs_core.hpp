@@ -41,6 +41,9 @@ struct Stats {
     double interactions = 0; // body-source force (and step) evaluations
     uint deepest = 0;        // deepest level reached
     double fastBodies = 0;   // sum over level steps of fast-set sizes
+    // per depth: level steps taken, the sum and the largest of their set sizes
+    double levelSteps[48] = {}, levelBodies[48] = {};
+    uint levelMax[48] = {};
 };
 
 // Optional parallel-for, set by a threaded build (the WebAssembly one): run

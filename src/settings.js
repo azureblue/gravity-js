@@ -179,6 +179,32 @@ export const Settings = {
         theta: 0.8,
     },
 
+    // hhs.html: the adaptive (hierarchical) integrator on the GPU, src/hhs
+    gpuAdaptive: {
+        count: 16384,
+        // adaptive or fixed
+        integrator: "adaptive",
+        energyAcc: 1e-6,
+        // opening angle of level 0's tree
+        theta: 0.5,
+        // base steps per frame (with autoSteps: at most)
+        substeps: 4,
+        // autoSteps: as many base steps per frame as fit in this many ms of GPU time
+        budget: 12,
+        autoSteps: true,
+        maxDepth: 40,
+        // tree nodes of at most this many bodies are summed body by body when opened (1: plain nodes;
+        // measured fastest, and as accurate)
+        leafSize: 1,
+        // level 0 uses a tree from this many bodies (fewer: direct sums)
+        treeMin: 2048,
+        // levels dispatched one kernel at a time before the single-workgroup kernel takes the rest;
+        // 0: chosen from the measured level sizes
+        levels: 0,
+        // the energy drift is shown up to this many bodies (an O(n²) sum on the CPU, from a read-back state)
+        energyMaxBodies: 2048,
+    },
+
     // cpu-hhs.html: the adaptive (hierarchical) integrator in WebAssembly, src/integrator/hhs.hpp
     cpuAdaptive: {
         count: 16384,
