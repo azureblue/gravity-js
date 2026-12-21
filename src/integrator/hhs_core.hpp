@@ -1,0 +1,82 @@
+// Shared types of the hierarchical integrator (see hhs.hpp): bodies, parameters,
+// statistics and the pair time step criterion. Freestanding C++.
+#pragma once
+
+namespace hhs {
+
+typedef unsigned int uint;
+
+template <typename Real>
+struct Bodies {
+    uint n;
+    Real *x, *y, *z, *vx, *vy, *vz, *m;
+};
+
+template <typename Real>
+struct Params {
+    Real G = 1;
+    Real eps2 = 0;      // Plummer softening squared
+    Real eta = 0.01;    // time step accuracy (0.01: error flat over 10^4 eccentric orbits; 0.03, HUAYNO's default, slowly drifts)
+    uint maxDepth = 40; // deepest level (dt / 2^maxDepth); deeper pairs stay at this level
+    Real theta = 0.5;   // tree opening angle
+    uint leafSize = 8;  // tree leaf bucket
+    uint treeMin = 1024; // sets of at least this many bodies use a tree, smaller ones direct sums
+    uint groupSize = 1;  // tree walk: bodies sharing one walk (1: one walk per body; grouping pays off with SIMD evaluation)
+};
+
+struct Stats {
+    double interactions = 0; // body-source force (and step) evaluations
+    uint deepest = 0;        // deepest level reached
+    double fastBodies = 0;   // sum over level steps of fast-set sizes
+};
+
+template <typename Real>
+static inline Real sqrt_(Real v) { return __builtin_sqrt(v); }
+
+// Time step of a pair with separation d, relative velocity dv and total mass
+// msum: the shorter of the free-fall time sqrt(r^3 / G msum) / sqrt(2) and the
+// fly-by time r / |dv| (relaxed for weak fly-bys, see below), time-symmetrized
+// as in HUAYNO: divided by (1 - dtau/2), where dtau is that time scale's rate of
+// change along the relative motion (shorter while approaching, longer while
+// receding). dtau is clamped to [-1, 1]: the symmetrization is a first-order
+// correction (a factor between 2/3 and 2). Unclamped, the fly-by time's rate
+// of change contains G msum / (r dv^2), which blows up for pairs moving almost
+// together and collapsed their (irrelevant, huge) fly-by time to almost nothing.
+template <typename Real>
+static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum) {
+    const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
+    const Real r = sqrt_(r2);
+    const Real mu = p.G * msum;
+    const Real vdotr2 = (dvx * dx + dvy * dy + dvz * dz) / r2;
+    const Real dv2 = dvx * dvx + dvy * dvy + dvz * dvz;
+    Real tau = Real(1e300), dtau = 0;
+    if (mu > 0) {
+        tau = p.eta * sqrt_(r2 * r / mu) / sqrt_(Real(2));
+        dtau = Real(1.5) * vdotr2 * tau;
+    }
+    if (dv2 > 0) {
+        Real fb = p.eta * r / sqrt_(dv2);
+        // Weak fly-bys don't need resolving: a pass deflects the relative velocity
+        // by about 1/x, x = r dv^2 / G msum. Beyond x = 1/eta even an unresolved
+        // pass changes the orbit by less than eta, so the step is relaxed by
+        // sqrt(x eta) (light softened particles passing each other in a galaxy;
+        // strong encounters, x <~ 1, are unaffected).
+        const Real x = mu > 0 ? r * dv2 / mu : Real(1e300);
+        if (x * p.eta > 1) fb *= sqrt_(x * p.eta);
+        if (fb < tau) {
+            tau = fb;
+            dtau = fb * vdotr2 * (1 + (mu > 0 ? mu / (dv2 * r) : Real(0)));
+        }
+    }
+    if (dtau > 1) dtau = 1;
+    if (dtau < -1) dtau = -1;
+    return tau / (1 - dtau / 2);
+}
+
+template <typename Real>
+static inline Real pairStep(const Bodies<Real>& b, const Params<Real>& p, uint i, uint j) {
+    return pairStepRaw(p, b.x[j] - b.x[i], b.y[j] - b.y[i], b.z[j] - b.z[i],
+                       b.vx[j] - b.vx[i], b.vy[j] - b.vy[i], b.vz[j] - b.vz[i], b.m[i] + b.m[j]);
+}
+
+} // namespace hhs

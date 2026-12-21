@@ -4,6 +4,8 @@
 #include "../src/integrator/hhs.hpp"
 #include <cmath>
 #include <cstdio>
+#include <chrono>
+#include <cstdlib>
 #include <random>
 #include <vector>
 
@@ -49,18 +51,20 @@ struct Sim {
     double dist(size_t i, size_t j) const { return std::hypot(x[i] - x[j], y[i] - y[j]); }
 };
 
-// Runs `sim` for time T with base step dt, either with HHS or with the fixed leapfrog.
-// `each` is called after every base step.
+// Memory for the integrators.
+static std::vector<char> arenaMemory(size_t(1) << 30);
+
+// Runs `sim` for time T with base step dt, either with HHS or with the fixed
+// leapfrog (tree or direct forces). `each` is called after every base step.
 template <typename F>
-Stats run(Sim& sim, double T, double dt, bool useHhs, F each) {
+Stats run(Sim& sim, double T, double dt, bool useHhs, F each, bool treeLeapfrog = false) {
     auto b = sim.view();
     Stats st;
-    std::vector<uint> scratch(hhs::scratchSize(b.n, sim.p.maxDepth));
-    std::vector<double> tau(b.n);
-    hhs::Integrator<double> integ(b, sim.p, scratch.data(), tau.data());
+    hhs::Arena arena{arenaMemory.data(), arenaMemory.size()};
+    hhs::Integrator<double> integ(b, sim.p, arena);
     const long steps = std::lround(T / dt);
     for (long s = 0; s < steps; s++) {
-        if (useHhs) integ.step(dt); else hhs::leapfrog(b, sim.p, dt, st);
+        if (useHhs) integ.step(dt); else hhs::leapfrog(b, sim.p, dt, 1, arena, st, treeLeapfrog);
         each();
     }
     if (useHhs) st = integ.stats;
@@ -84,12 +88,19 @@ const char* verdict(double relE) { return std::fabs(relE) < 1e-4 ? "good" : std:
 
 void header(const char* title) { std::printf("\n== %s\n", title); }
 void line(const char* label, double relE, const Stats& st, const char* extra = "") {
-    std::printf("  %-34s |dE/E| %9.2e  %-4s  pair kicks %9.3g  deepest %2u  %s\n", label, std::fabs(relE), verdict(relE), st.kicks, st.deepest, extra);
+    std::printf("  %-34s |dE/E| %9.2e  %-4s  interactions %9.3g  deepest %2u  %s\n", label, std::fabs(relE), verdict(relE), st.interactions, st.deepest, extra);
 }
 
-int main() {
+int main(int argc, char** argv) {
     char buf[256];
+    // ./hhs_tests [test numbers...]: run only those
+    auto want = [&](int t) {
+        if (argc < 2) return true;
+        for (int i = 1; i < argc; i++) if (std::atoi(argv[i]) == t) return true;
+        return false;
+    };
 
+    if (want(1)) {
     // 1. Two suns falling head-on from rest (softened, so they pass through each other).
     header("1. Two suns, head-on from rest 1 apart, eps = 0.001, t = 3");
     for (int mode = 0; mode < 3; mode++) {
@@ -103,6 +114,8 @@ int main() {
         line(mode == 0 ? "fixed leapfrog dt = 0.001" : mode == 1 ? "fixed leapfrog dt = 1e-5" : "HHS dt = 0.001", (s.energy() - E0) / E0, st, buf);
     }
 
+    }
+    if (want(2)) {
     // 2. Two suns on an eccentric orbit: one pass at closest distance q (eps = 1e-5).
     header("2. Two suns, one close pass at distance q (eps = 1e-5), page step 0.002");
     for (double q : {0.01, 0.001, 0.0001}) for (int useHhs = 0; useHhs < 2; useHhs++) {
@@ -115,6 +128,8 @@ int main() {
         line(buf, (s.energy() - E0) / E0, st);
     }
 
+    }
+    if (want(3)) {
     // 3. A planet on an e = 0.9 orbit for 1000 orbits.
     header("3. Planet (1e-3) on an e = 0.9 orbit around a sun, 1000 orbits");
     for (int mode = 0; mode < 3; mode++) {
@@ -129,6 +144,8 @@ int main() {
         line(mode == 0 ? "fixed leapfrog dt = 0.002" : mode == 1 ? "fixed leapfrog dt = 0.0002" : "HHS dt = 0.05 (25x larger)", (s.energy() - E0) / E0, st, buf);
     }
 
+    }
+    if (want(4)) {
     // 4. Solar system (Sun, planets, Pluto, Moon) for 100 years vs a tiny-step reference.
     header("4. Solar system, 100 years (vs fixed leapfrog dt = 2e-5 as reference)");
     struct Pl { double a, e, L, peri, m; };
@@ -161,6 +178,8 @@ int main() {
         line(label, (s.energy() - E0) / E0, st, buf);
     }
 
+    }
+    if (want(5)) {
     // 5. A speck of debris diving at a sun (closest distance q).
     header("5. Debris (1e-13) diving at a sun, closest distance q, page step 0.002");
     for (double q : {0.01, 0.001}) for (int useHhs = 0; useHhs < 2; useHhs++) {
@@ -175,8 +194,7 @@ int main() {
         line(buf, (orbitE() - E0) / E0, st);
     }
 
-    // 6. A small cluster (Plummer sphere, N = 400, equal masses, almost no softening).
-    header("6. Plummer cluster, N = 400, eps = 1e-4, t = 2 (close encounters and binaries)");
+    }
     auto plummer = [] {
         Sim s; s.p.eps2 = 1e-8;
         std::mt19937 rng(42);
@@ -191,6 +209,9 @@ int main() {
         s.zeroMomentum();
         return s;
     };
+    if (want(6)) {
+    // 6. A small cluster (Plummer sphere, N = 400, equal masses, almost no softening).
+    header("6. Plummer cluster, N = 400, eps = 1e-4, t = 2 (close encounters and binaries)");
     for (int mode = 0; mode < 4; mode++) {
         Sim s = plummer();
         const double E0 = s.energy(), P0 = 0;
@@ -199,6 +220,60 @@ int main() {
         std::snprintf(buf, sizeof buf, "momentum %.1e", s.momentum() - P0);
         const char* label = mode == 0 ? "fixed leapfrog dt = 0.01" : mode == 1 ? "fixed leapfrog dt = 0.001" : mode == 2 ? "fixed leapfrog dt = 0.0001" : "HHS dt = 0.01";
         line(label, (s.energy() - E0) / E0, st, buf);
+    }
+
+    }
+    if (want(7)) {
+    // 7. The same cluster with tree forces at every level that has >= 64 bodies.
+    header("7. Plummer cluster, N = 400, HHS dt = 0.01: direct sums vs trees (theta 0.5)");
+    for (int useTree = 0; useTree < 2; useTree++) {
+        Sim s = plummer();
+        if (useTree) s.p.treeMin = 64;
+        const double E0 = s.energy();
+        Stats st = run(s, 2, 0.01, true);
+        std::snprintf(buf, sizeof buf, "momentum %.1e", s.momentum());
+        line(useTree ? "HHS with trees" : "HHS with direct sums", (s.energy() - E0) / E0, st, buf);
+    }
+
+    }
+    if (want(8)) {
+    // 8. A galaxy disk of 20000 light particles around a central mass, with two
+    //    suns making a close pass (q = 0.01) through it. Trees everywhere.
+    header("8. Galaxy disk (20000 particles, eps 0.02) + two suns passing at q = 0.01 three units away, t = 1");
+    auto galaxy = [] {
+        Sim s; s.p.eps2 = 0.02 * 0.02;
+        std::mt19937 rng(7);
+        std::uniform_real_distribution<double> U(0, 1);
+        std::normal_distribution<double> N(0, 1);
+        s.add(0, 0, 0, 0, 1);
+        const int n = 20000;
+        for (int i = 1; i < n; i++) {
+            double r; do { r = -std::log(U(rng) * U(rng)) / 3; } while (r > 1 || r < 0.04);
+            const double th = 2 * M_PI * U(rng), menc = 1 + (1 - (1 + 3 * r) * std::exp(-3 * r)) / (1 - 4 * std::exp(-3.0));
+            const double v = std::sqrt(menc * r * r / std::pow(r * r + 4e-4, 1.5));
+            s.add(r * std::cos(th), r * std::sin(th), -std::sin(th) * v + 0.06 * v * N(rng), std::cos(th) * v + 0.06 * v * N(rng), 1.0 / (n - 1));
+        }
+        // two suns on a relative orbit with closest approach 0.01, 3 units outside the galaxy (the
+        // galaxy's tide on the pair is ~0.1% of their mutual pull, so their orbit energy is a valid check)
+        const double q = 0.01, a = (0.3 + q) / 2, v = std::sqrt(2 * (2 / 0.3 - 1 / a));
+        s.add(2.85, 0, 0, -v / 2, 1); s.add(3.15, 0, 0, v / 2, 1);
+        return s;
+    };
+    for (int mode = 0; mode < 2; mode++) {
+        Sim s = galaxy();
+        s.p.eta = 0.05;
+        const size_t A = s.n() - 2, B = s.n() - 1;
+        // energy of the suns' relative orbit (their own two-body energy; the disk barely perturbs it)
+        auto pairE = [&] { const double dvx = s.vx[A] - s.vx[B], dvy = s.vy[A] - s.vy[B]; return 0.25 * (dvx * dvx + dvy * dvy) - 1 / std::sqrt(s.dist(A, B) * s.dist(A, B) + s.p.eps2); };
+        const double E0 = s.energy(), P0 = pairE();
+        double minSep = 1;
+        const auto t0 = std::chrono::steady_clock::now();
+        Stats st = run(s, 1, 0.001, mode == 1, [&] { minSep = std::min(minSep, s.dist(A, B)); }, true);
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::snprintf(buf, sizeof buf, "suns' orbit energy %.2e, closest %.3f, %.1f s, fast bodies/step %.0f",
+                      std::fabs(pairE() / P0 - 1), minSep, secs, st.fastBodies / 1000);
+        line(mode == 0 ? "fixed tree leapfrog dt = 0.001" : "HHS (trees), eta 0.05, dt = 0.001", (s.energy() - E0) / E0, st, buf);
+    }
     }
     return 0;
 }

@@ -4,190 +4,157 @@
 // individual time steps from hierarchical splitting" (arXiv:1205.5668), the
 // scheme of HUAYNO and of GADGET-4's hierarchical gravity mode.
 //
-// Every pair (i, j) gets a time step tau_ij (free-fall and fly-by times,
-// explicitly time-symmetrized). To advance a set S by dt:
-//   - split S into slow bodies (every tau_ij within S >= dt) and fast ones;
-//   - kick every interaction involving a slow body by dt/2 (slow-slow and
-//     slow-fast, applied to both bodies of the pair: momentum is exact);
-//   - drift the slow bodies by dt, and advance the fast set by two recursive
-//     half steps (where it splits again);
-//   - kick again by dt/2.
+// Every pair (i, j) has a time step tau_ij (hhs_core.hpp). To advance a set S
+// by dt:
+//   - split S into fast bodies (some pair within S faster than dt) and slow ones;
+//   - kick by dt/2: slow bodies with the forces of all of S, fast bodies with
+//     the forces of the slow bodies only (all of S minus the fast set);
+//   - drift the slow bodies by dt and advance the fast set by two recursive half
+//     steps (where it splits again, and its own interactions are integrated);
+//   - kick again by dt/2 with the forces at the new positions.
 // With no fast bodies this is the ordinary kick-drift-kick leapfrog. Nothing
 // distinguishes "heavy" bodies: who is fast follows from the pairs alone.
 //
-// This is the reference implementation: direct O(n^2) pair sums, templated on
-// the floating point type, freestanding (no libc) so it can also be compiled
-// to WebAssembly.
+// Forces within a set come from direct sums (small sets) or a Barnes–Hut tree
+// over just that set (tree.hpp). With direct sums the kicks are pairwise
+// symmetric, so momentum is exact. End-of-step forces are reused as the next
+// step's start forces. Freestanding C++, float or double; memory from an Arena.
 #pragma once
+#include "hhs_core.hpp"
+#include "tree.hpp"
 
 namespace hhs {
-
-typedef unsigned int uint;
-
-template <typename Real>
-struct Bodies {
-    uint n;
-    Real *x, *y, *z, *vx, *vy, *vz, *m;
-};
-
-template <typename Real>
-struct Params {
-    Real G = 1;
-    Real eps2 = 0;      // Plummer softening squared
-    Real eta = 0.01;    // time step accuracy (0.01: error flat over 10^4 eccentric orbits; 0.03, HUAYNO's default, slowly drifts)
-    uint maxDepth = 40; // deepest level (dt / 2^maxDepth); deeper pairs stay at this level
-};
-
-struct Stats {
-    double kicks = 0;      // pair force evaluations
-    double steps = 0;      // pair time step evaluations
-    uint deepest = 0;      // deepest level reached
-};
-
-template <typename Real>
-static inline Real sqrt_(Real v) { return __builtin_sqrt(v); }
-
-// Time step of pair (i, j), time-symmetrized (HUAYNO's form): the free-fall
-// time sqrt(r^3 / G(mi+mj)) and the fly-by time r / |v_ij|, each divided by
-// (1 - dtau/2), where dtau is the rate of change of that time scale along the
-// relative motion: approaching pairs get shorter steps, receding ones longer.
-template <typename Real>
-static Real pairStep(const Bodies<Real>& b, const Params<Real>& p, uint i, uint j) {
-    const Real dx = b.x[j] - b.x[i], dy = b.y[j] - b.y[i], dz = b.z[j] - b.z[i];
-    const Real dvx = b.vx[j] - b.vx[i], dvy = b.vy[j] - b.vy[i], dvz = b.vz[j] - b.vz[i];
-    const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
-    const Real r = sqrt_(r2);
-    const Real mu = p.G * (b.m[i] + b.m[j]);
-    const Real vdotr2 = (dvx * dx + dvy * dy + dvz * dz) / r2;
-    Real step = 1e300;
-    if (mu > 0) {
-        Real tau = p.eta * sqrt_(r2 * r / mu) / sqrt_(Real(2));
-        Real dtau = Real(1.5) * vdotr2 * tau;
-        if (dtau > 1) dtau = 1;
-        tau /= (1 - dtau / 2);
-        if (tau < step) step = tau;
-    }
-    const Real dv2 = dvx * dvx + dvy * dvy + dvz * dvz;
-    if (dv2 > 0) {
-        Real tau = p.eta * r / sqrt_(dv2);
-        Real dtau = tau * vdotr2 * (1 + mu / (dv2 * r));
-        if (dtau > 1) dtau = 1;
-        tau /= (1 - dtau / 2);
-        if (tau < step) step = tau;
-    }
-    return step;
-}
-
-template <typename Real>
-static inline void kickPair(Bodies<Real>& b, const Params<Real>& p, uint i, uint j, Real dt) {
-    const Real dx = b.x[j] - b.x[i], dy = b.y[j] - b.y[i], dz = b.z[j] - b.z[i];
-    const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
-    const Real inv3 = 1 / (r2 * sqrt_(r2));
-    const Real s = p.G * dt * inv3;
-    const Real si = s * b.m[j], sj = s * b.m[i];
-    b.vx[i] += dx * si; b.vy[i] += dy * si; b.vz[i] += dz * si;
-    b.vx[j] -= dx * sj; b.vy[j] -= dy * sj; b.vz[j] -= dz * sj;
-}
-
-// Each level keeps a slow and a fast list (2 * its size) above its parent's.
-inline unsigned long scratchSize(uint n, uint maxDepth) { return (unsigned long)n * (2ul * maxDepth + 3); }
 
 template <typename Real>
 class Integrator {
 public:
-    // scratch: room for index lists, scratchSize(n, maxDepth) uints; tau: n Reals.
-    Integrator(Bodies<Real>& bodies, const Params<Real>& params, uint* scratch, Real* tau)
-        : b(bodies), p(params), scratch(scratch), tau(tau) {}
+    Integrator(Bodies<Real>& bodies, const Params<Real>& params, Arena& arena) : b(bodies), p(params), a(arena) {}
 
     Stats stats;
 
-    // Advance all bodies by dt.
-    void step(Real dt) {
-        uint* all = scratch;
+    // Advance all bodies by `count` steps of dt.
+    void step(Real dt, uint count = 1) {
+        const unsigned long mark = a.mark();
+        uint* all = a.alloc<uint>(b.n);
         for (uint i = 0; i < b.n; i++) all[i] = i;
-        evolve(all, b.n, dt, 0, scratch + b.n);
+        evolve(all, b.n, dt, count, 0);
+        a.release(mark);
     }
 
 private:
     Bodies<Real>& b;
     const Params<Real>& p;
-    uint* scratch;
-    Real* tau;
+    Arena& a;
 
-    // Kick every pair in `set` (length n) by dt.
-    void kickAll(const uint* set, uint n, Real dt) {
-        for (uint a = 0; a < n; a++)
-            for (uint c = a + 1; c < n; c++) kickPair(b, p, set[a], set[c], dt);
-        stats.kicks += 0.5 * double(n) * (n - 1);
-    }
-
-    // Kick slow-slow and slow-fast pairs by dt.
-    void kickSlow(const uint* slow, uint ns, const uint* fast, uint nf, Real dt) {
-        kickAll(slow, ns, dt);
-        for (uint a = 0; a < ns; a++)
-            for (uint c = 0; c < nf; c++) kickPair(b, p, slow[a], fast[c], dt);
-        stats.kicks += double(ns) * nf;
-    }
-
-    void drift(const uint* set, uint n, Real dt) {
-        for (uint a = 0; a < n; a++) {
-            const uint i = set[a];
-            b.x[i] += b.vx[i] * dt; b.y[i] += b.vy[i] * dt; b.z[i] += b.vz[i] * dt;
+    // Accelerations of the members of `set` from the other members, and each
+    // member's shortest pair step, in set order.
+    void compute(const uint* set, uint n, Real* ax, Real* ay, Real* az, Real* tau) {
+        if (n >= p.treeMin) {
+            stats.interactions += Tree<Real>::compute(b, p, set, n, p.theta, p.leafSize, a, ax, ay, az, tau, p.groupSize);
+            return;
         }
+        for (uint k = 0; k < n; k++) { ax[k] = ay[k] = az[k] = 0; tau[k] = Real(1e300); }
+        for (uint k = 0; k < n; k++) {
+            const uint i = set[k];
+            for (uint l = k + 1; l < n; l++) {
+                const uint j = set[l];
+                const Real dx = b.x[j] - b.x[i], dy = b.y[j] - b.y[i], dz = b.z[j] - b.z[i];
+                const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
+                const Real inv3 = 1 / (r2 * sqrt_(r2));
+                const Real si = p.G * b.m[j] * inv3, sj = p.G * b.m[i] * inv3;
+                ax[k] += dx * si; ay[k] += dy * si; az[k] += dz * si;
+                ax[l] -= dx * sj; ay[l] -= dy * sj; az[l] -= dz * sj;
+                const Real t = pairStep(b, p, i, j);
+                if (t < tau[k]) tau[k] = t;
+                if (t < tau[l]) tau[l] = t;
+            }
+        }
+        stats.interactions += double(n) * (n - 1);
     }
 
-    // set: n indices; free: scratch above the caller's lists.
-    void evolve(uint* set, uint n, Real dt, uint depth, uint* free) {
+    // Kick: every member with its set acceleration, minus (for fast members)
+    // the acceleration from the fast set itself.
+    void kick(const uint* set, uint n, const Real* ax, const Real* ay, const Real* az,
+              const uint* fast, const uint* fpos, uint nf, const Real* fx, const Real* fy, const Real* fz, Real dt) {
+        for (uint k = 0; k < n; k++) {
+            const uint i = set[k];
+            b.vx[i] += ax[k] * dt; b.vy[i] += ay[k] * dt; b.vz[i] += az[k] * dt;
+        }
+        for (uint f = 0; f < nf; f++) {
+            const uint i = fast[f];
+            b.vx[i] -= fx[f] * dt; b.vy[i] -= fy[f] * dt; b.vz[i] -= fz[f] * dt;
+        }
+        (void)fpos;
+    }
+
+    void evolve(const uint* set, uint n, Real dt, uint steps, uint depth) {
         if (n == 0) return;
         if (depth > stats.deepest) stats.deepest = depth;
         if (n == 1) { // a lone body just drifts
-            drift(set, 1, dt);
+            const uint i = set[0];
+            b.x[i] += b.vx[i] * dt * steps; b.y[i] += b.vy[i] * dt * steps; b.z[i] += b.vz[i] * dt * steps;
             return;
         }
-        // Each body's step: the shortest pair step within this set.
-        for (uint a = 0; a < n; a++) tau[set[a]] = Real(1e300);
-        for (uint a = 0; a < n; a++)
-            for (uint c = a + 1; c < n; c++) {
-                const Real t = pairStep(b, p, set[a], set[c]);
-                if (t < tau[set[a]]) tau[set[a]] = t;
-                if (t < tau[set[c]]) tau[set[c]] = t;
-            }
-        stats.steps += 0.5 * double(n) * (n - 1);
+        const unsigned long mark = a.mark();
+        Real *ax = a.alloc<Real>(n), *ay = a.alloc<Real>(n), *az = a.alloc<Real>(n), *tau = a.alloc<Real>(n);
+        uint *fast = a.alloc<uint>(n), *fpos = a.alloc<uint>(n);
+        unsigned char* isFast = a.alloc<unsigned char>(n);
+        Real *fx = a.alloc<Real>(n), *fy = a.alloc<Real>(n), *fz = a.alloc<Real>(n), *ftau = a.alloc<Real>(n);
 
-        // Split into slow and fast (stable order).
-        uint* slow = free;
-        uint* fast = free + n;
-        uint ns = 0, nf = 0;
-        const bool canSplit = depth < p.maxDepth;
-        for (uint a = 0; a < n; a++) {
-            if (canSplit && tau[set[a]] < dt) fast[nf++] = set[a];
-            else slow[ns++] = set[a];
+        compute(set, n, ax, ay, az, tau);
+        for (uint s = 0; s < steps; s++) {
+            // Split by the steps at the start of this step.
+            uint nf = 0;
+            const bool canSplit = depth < p.maxDepth;
+            for (uint k = 0; k < n; k++) {
+                isFast[k] = canSplit && tau[k] < dt;
+                if (isFast[k]) { fast[nf] = set[k]; fpos[nf] = k; nf++; }
+            }
+            stats.fastBodies += nf;
+            if (nf > 0) compute(fast, nf, fx, fy, fz, ftau);
+            kick(set, n, ax, ay, az, fast, fpos, nf, fx, fy, fz, dt / 2);
+            for (uint k = 0; k < n; k++) {
+                if (isFast[k]) continue;
+                const uint i = set[k];
+                b.x[i] += b.vx[i] * dt; b.y[i] += b.vy[i] * dt; b.z[i] += b.vz[i] * dt;
+            }
+            if (nf > 0) evolve(fast, nf, dt / 2, 2, depth + 1);
+            compute(set, n, ax, ay, az, tau); // reused by the next step
+            if (nf > 0) compute(fast, nf, fx, fy, fz, ftau);
+            kick(set, n, ax, ay, az, fast, fpos, nf, fx, fy, fz, dt / 2);
         }
-        if (nf == 0) { // ordinary leapfrog
-            kickAll(set, n, dt / 2);
-            drift(set, n, dt);
-            kickAll(set, n, dt / 2);
-            return;
-        }
-        // The fast set's lists go above both lists of this level.
-        uint* below = free + 2 * n;
-        kickSlow(slow, ns, fast, nf, dt / 2);
-        drift(slow, ns, dt);
-        evolve(fast, nf, dt / 2, depth + 1, below);
-        evolve(fast, nf, dt / 2, depth + 1, below);
-        kickSlow(slow, ns, fast, nf, dt / 2);
+        a.release(mark);
     }
 };
 
-// Fixed-step kick-drift-kick leapfrog over all pairs (what the pages do today), for comparison.
+// Fixed-step kick-drift-kick leapfrog over all bodies (what the pages do today),
+// direct sums or tree, with force reuse; for comparison.
 template <typename Real>
-void leapfrog(Bodies<Real>& b, const Params<Real>& p, Real dt, Stats& stats) {
-    for (uint i = 0; i < b.n; i++)
-        for (uint j = i + 1; j < b.n; j++) kickPair(b, p, i, j, dt / 2);
-    for (uint i = 0; i < b.n; i++) { b.x[i] += b.vx[i] * dt; b.y[i] += b.vy[i] * dt; b.z[i] += b.vz[i] * dt; }
-    for (uint i = 0; i < b.n; i++)
-        for (uint j = i + 1; j < b.n; j++) kickPair(b, p, i, j, dt / 2);
-    stats.kicks += double(b.n) * (b.n - 1);
+void leapfrog(Bodies<Real>& b, const Params<Real>& p, Real dt, uint steps, Arena& a, Stats& stats, bool tree = false) {
+    const unsigned long mark = a.mark();
+    uint* all = a.alloc<uint>(b.n);
+    Real *ax = a.alloc<Real>(b.n), *ay = a.alloc<Real>(b.n), *az = a.alloc<Real>(b.n), *tau = a.alloc<Real>(b.n);
+    for (uint i = 0; i < b.n; i++) all[i] = i;
+    auto forces = [&] {
+        if (tree) { stats.interactions += Tree<Real>::compute(b, p, all, b.n, p.theta, p.leafSize, a, ax, ay, az, tau, p.groupSize); return; }
+        for (uint i = 0; i < b.n; i++) ax[i] = ay[i] = az[i] = 0;
+        for (uint i = 0; i < b.n; i++)
+            for (uint j = i + 1; j < b.n; j++) {
+                const Real dx = b.x[j] - b.x[i], dy = b.y[j] - b.y[i], dz = b.z[j] - b.z[i];
+                const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2, inv3 = 1 / (r2 * sqrt_(r2));
+                ax[i] += dx * p.G * b.m[j] * inv3; ay[i] += dy * p.G * b.m[j] * inv3; az[i] += dz * p.G * b.m[j] * inv3;
+                ax[j] -= dx * p.G * b.m[i] * inv3; ay[j] -= dy * p.G * b.m[i] * inv3; az[j] -= dz * p.G * b.m[i] * inv3;
+            }
+        stats.interactions += double(b.n) * (b.n - 1);
+    };
+    forces();
+    for (uint s = 0; s < steps; s++) {
+        for (uint i = 0; i < b.n; i++) { b.vx[i] += ax[i] * dt / 2; b.vy[i] += ay[i] * dt / 2; b.vz[i] += az[i] * dt / 2; }
+        for (uint i = 0; i < b.n; i++) { b.x[i] += b.vx[i] * dt; b.y[i] += b.vy[i] * dt; b.z[i] += b.vz[i] * dt; }
+        forces();
+        for (uint i = 0; i < b.n; i++) { b.vx[i] += ax[i] * dt / 2; b.vy[i] += ay[i] * dt / 2; b.vz[i] += az[i] * dt / 2; }
+    }
+    a.release(mark);
 }
 
 } // namespace hhs

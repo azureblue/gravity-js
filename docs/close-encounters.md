@@ -183,10 +183,55 @@ at 0.03 (HUAYNO's default) the e = 0.9 orbit's error slowly grows (1.3×10⁻⁴
 after 10⁴) and a q = 0.001 pass ends at 10⁻³; at **0.01** the orbit's error stays flat around 2–5×10⁻⁶ over
 10⁴ orbits and the pass reaches 3×10⁻⁵, for 2× the work. η = 0.01 is the default.
 
+### Step 2: forces from trees at every level (in progress)
+
+- **Force solver per level.** Each level computes the forces within its set (the whole system at the top,
+  a fast set below) with direct sums for small sets and a Barnes–Hut tree built over just that set for
+  large ones (`src/integrator/tree.hpp`, Morton-sorted quadtree), as GADGET-4's hierarchical mode does.
+  Kicks are accelerations: slow bodies feel the whole set, fast bodies the whole set minus the fast set
+  (whose own interactions the recursion integrates). End-of-step forces are reused as the next step's
+  start forces, so the outer level costs one tree evaluation per step, like a plain leapfrog. With direct
+  sums momentum stays exact; with trees it is as good as the tree.
+- **Pair steps from the tree walk.** Direct body–body interactions give exact pair steps; an accepted
+  node gives a conservative free-fall estimate (its mass at the nearest point any of its bodies can be).
+- **Accuracy is a parameter.** η = 0.01 asks for roughly 600 steps per local free-fall time; a galaxy
+  scenario's old fixed step was a visual choice far below that. With η = 0.01, 76% of a galaxy disk's
+  particles would be "fast" (2000 particles, ε = 0.02, dt = 0.001); at 0.05, 4%; at 0.1, 1%. So η gets
+  per-scenario defaults (strict for planetary systems and clusters, looser for galaxies) and the step
+  slider becomes the maximum step.
+- **Weak fly-bys are not resolved.** HUAYNO's fly-by time r/|v| was designed for star clusters, where
+  every encounter matters. In a self-gravitating disk light softened particles pass each other all the
+  time, each deflected by a percent or two, and the criterion made almost all of them fast: profiling a
+  5000-particle disk with two suns, *every* fast particle was fast because of another particle's fly-by,
+  and the cost grew to 20× a fixed-step tree. A fly-by deflects the relative velocity by about 1/x,
+  x = r·|v|²/G(mᵢ+mⱼ); beyond x = 1/η even an unresolved pass changes the orbit by less than η, so the
+  fly-by time is relaxed by √(x·η) there. Strong encounters (two suns passing at 0.01: x ≈ 1; cluster
+  stars: x ≈ 0.05) are unaffected; debris pairs (astronomical x) never become fast. Afterwards no
+  particle was fast because of another particle; the remaining fast bodies are the physical ones (captured
+  around the suns, close to the central mass), and the cost was 1.5–3× a fixed-step tree, which ejects
+  the suns.
+
+- **Symmetrization bug (inherited from HUAYNO's formula).** The fly-by time's rate of change contains
+  G(mᵢ+mⱼ)/(r·|v|²), which explodes for pairs moving almost together, and the correction was clamped in
+  one direction only, so such pairs' (huge, irrelevant) fly-by time collapsed to almost nothing (3×10⁴ →
+  10⁻⁴). Now only the shorter of the two raw times is symmetrized, and the correction is clamped to a
+  factor between 2/3 and 2. Tests 1–7 were unaffected.
+- **Grouped tree walk.** One walk per group of nearby (Morton-consecutive) bodies, tested against the
+  group's bounding box, collects accepted nodes and the bodies of opened leaves; both lists are evaluated
+  for every body of the group in tight loops. It is more accurate than one walk per body (fast bodies
+  found in a 20000-particle disk: 638 vs 895, exact 624) but, without explicit SIMD, slower: the
+  compiler does not vectorize the double-precision loops (~15 ns per interaction, mostly the pair step
+  with its square roots). The speed-up has to come from explicit float SIMD in the WebAssembly build;
+  natively the per-body walk stays the default.
+- **Galaxy + two suns** (20000 particles, the suns' pass 3 units outside the galaxy, t = 1): fixed-step
+  tree total energy 1.5×10⁻⁴, suns' orbit 4.2×10⁻⁴, 136 s; HHS (η = 0.05) 2.5×10⁻⁴ (the tree's own
+  error dominates), suns' orbit 2.0×10⁻⁴, 187 s. A mild encounter (closest ≈ 0.017): HHS's advantage
+  shows in the harder ones (tests 1, 2, 5), where the fixed step ejects.
+
 ### Next steps
 
-2. Tree forces at the outer level (CPU Barnes–Hut): full force for slow bodies, the fast–fast part
-   subtracted and redone exactly inside the recursion; pair time steps from the tree walk.
+2. (rest) Faster tree walks (groups, SIMD, as on the CPU page), then the WebAssembly / Web Worker version
+   of the integrator for the CPU pages.
 3. GPU: the outer level with the existing solvers; fast subsystems compacted (prefix sums), small ones
    integrated in one workgroup relative to their center of mass (float32 precision), large ones through
    the normal kernels.

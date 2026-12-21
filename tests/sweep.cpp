@@ -25,19 +25,19 @@ int main() {
         Sys s; s.p.eps2 = 1e-10; s.p.eta = eta;
         const double q = 0.001, a = (1 + q) / 2, v = std::sqrt(2 * (2 - 1 / a));
         s.add(-0.5, 0, 0, -v / 2, 1); s.add(0.5, 0, 0, v / 2, 1);
-        auto b = s.view(); std::vector<uint> sc(hhs::scratchSize(2, 40)); std::vector<double> tau(2);
-        hhs::Integrator<double> in(b, s.p, sc.data(), tau.data());
+        auto b = s.view(); static std::vector<char> mem(1 << 24); hhs::Arena ar{mem.data(), mem.size()};
+        hhs::Integrator<double> in(b, s.p, ar);
         const double E0 = s.energy(), T = 1.05 * 2 * M_PI * std::sqrt(a * a * a / 2);
         for (long k = 0; k < std::lround(T / 0.002); k++) in.step(0.002);
-        std::printf("  eta %-6g |dE/E| %.2e  pair kicks %.3g  deepest %u\n", eta, std::fabs(s.energy() / E0 - 1), in.stats.kicks, in.stats.deepest);
+        std::printf("  eta %-6g |dE/E| %.2e  pair kicks %.3g  deepest %u\n", eta, std::fabs(s.energy() / E0 - 1), in.stats.interactions, in.stats.deepest);
     }
     std::printf("\nPlanet on e = 0.9 orbit, base dt 0.05: |dE/E| after 10 / 100 / 1000 / 10000 orbits\n");
     for (double eta : {0.03, 0.01, 0.003}) {
         Sys s; s.p.eta = eta;
         const double ra = 1.9, a = 1, v = std::sqrt(1.001 * (2 / ra - 1 / a));
         s.add(0, 0, 0, -1e-3 * v / 1.001, 1); s.add(ra, 0, 0, v * (1 - 1e-3 / 1.001), 1e-3);
-        auto b = s.view(); std::vector<uint> sc(hhs::scratchSize(2, 40)); std::vector<double> tau(2);
-        hhs::Integrator<double> in(b, s.p, sc.data(), tau.data());
+        auto b = s.view(); static std::vector<char> mem(1 << 24); hhs::Arena ar{mem.data(), mem.size()};
+        hhs::Integrator<double> in(b, s.p, ar);
         const double E0 = s.energy(), P = 2 * M_PI / std::sqrt(1.001);
         std::printf("  eta %-6g", eta);
         double t = 0;
@@ -45,6 +45,6 @@ int main() {
             while (t < orbits * P) { in.step(0.05); t += 0.05; }
             std::printf("  %.2e", std::fabs(s.energy() / E0 - 1));
         }
-        std::printf("   pair kicks %.3g\n", in.stats.kicks);
+        std::printf("   pair kicks %.3g\n", in.stats.interactions);
     }
 }
