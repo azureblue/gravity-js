@@ -196,12 +196,9 @@ private:
     static const uint MAX_GROUP = 64;
     static const uint LIST_CAP = 4096; // interaction list entries (stays in cache)
 
-    // Grouped walk: up to groupSize consecutive (Morton-sorted, so nearby) bodies
-    // share one walk, tested against the group's bounding box (stricter than a
-    // per-body test). Accepted nodes and the bodies of opened leaves go into an
-    // interaction list, evaluated with the group's bodies in the inner loop:
-    // contiguous arrays and no reduction across iterations, so compilers
-    // vectorize it (SSE/AVX natively, SIMD128 in WebAssembly) without fast-math.
+    // Grouped walk: up to groupSize consecutive (Morton-sorted) bodies share one
+    // walk (see walkGroup). Groups are independent (each writes only its own
+    // members' results), so they run on all threads of `parallel` if set.
     double walkGroups(const Params<Real>& p, Real* ax, Real* ay, Real* az, Real* tau, Arena& arena, Real tauNeed,
                       const unsigned char* targets) {
         const unsigned long mark = arena.mark();
@@ -217,125 +214,149 @@ private:
             for (uint k = g; k < end && !any; k++) any = targets[order[k]];
             if (any) for (uint k = g; k < end; k++) tl[nt++] = k;
         }
+        const uint groups = (nt + G - 1) / G;
+        const bool par = parallel.run && parallel.threads > 1 && groups >= 2 * parallel.threads;
+        const uint T = par ? parallel.threads : 1;
+        struct Job {
+            Tree* t; const Params<Real>* p; const uint* tl; uint nt, G;
+            Real *ax, *ay, *az, *tau, tauNeed; Real* lists; double* inter;
+        } job{this, &p, tl, nt, G, ax, ay, az, tau, tauNeed, arena.alloc<Real>(4ul * LIST_CAP * T), arena.alloc<double>(T)};
+        for (uint t = 0; t < T; t++) job.inter[t] = 0;
+        auto run = [](void* c, uint group, uint thread) {
+            Job& j = *(Job*)c;
+            const uint g = group * j.G, gc = g + j.G <= j.nt ? j.G : j.nt - g;
+            Real* l = j.lists + 4ul * LIST_CAP * thread;
+            j.inter[thread] += j.t->walkGroup(*j.p, j.tl + g, gc, l, l + LIST_CAP, l + 2 * LIST_CAP, l + 3 * LIST_CAP,
+                                               j.ax, j.ay, j.az, j.tau, j.tauNeed);
+        };
+        if (par) parallel.run(groups, run, &job);
+        else for (uint g = 0; g < groups; g++) run(&job, g, 0);
+        double inter = 0;
+        for (uint t = 0; t < T; t++) inter += job.inter[t];
+        arena.release(mark);
+        return inter;
+    }
+
+    // One group's walk: tested against the group's bounding box (stricter than a
+    // per-body test). Accepted nodes and the bodies of opened leaves go into an
+    // interaction list (lx..lm, LIST_CAP entries), evaluated with the group's
+    // bodies in the inner loop: contiguous arrays and no reduction across
+    // iterations, so compilers vectorize it (SSE/AVX natively, SIMD128 in
+    // WebAssembly) without fast-math. Returns interactions computed.
+    double walkGroup(const Params<Real>& p, const uint* tlg, uint gc, Real* lx, Real* ly, Real* lz, Real* lm,
+                     Real* ax, Real* ay, Real* az, Real* tau, Real tauNeed) {
         Real gx[MAX_GROUP], gy[MAX_GROUP], gz[MAX_GROUP], gm[MAX_GROUP], gvx[MAX_GROUP], gvy[MAX_GROUP], gvz[MAX_GROUP];
         uint gi[MAX_GROUP];
-        Real *lx = arena.alloc<Real>(LIST_CAP), *ly = arena.alloc<Real>(LIST_CAP);
-        Real *lz = arena.alloc<Real>(LIST_CAP), *lm = arena.alloc<Real>(LIST_CAP);
         Real gax[MAX_GROUP], gay[MAX_GROUP], gaz[MAX_GROUP], gtau[MAX_GROUP];
         const Real big = Real(1e30), invSqrt2 = Real(0.7071067811865476);
         double inter = 0;
+        for (uint k = 0; k < gc; k++) {
+            const uint s = tlg[k];
+            gi[k] = s;
+            gx[k] = x[s]; gy[k] = y[s]; gz[k] = z[s]; gm[k] = m[s];
+            gvx[k] = vx[s]; gvy[k] = vy[s]; gvz[k] = vz[s];
+        }
+        Real bminx = gx[0], bmaxx = bminx, bminy = gy[0], bmaxy = bminy, bminz = gz[0], bmaxz = bminz, mmax = 0, vmax2 = 0;
+        for (uint k = 0; k < gc; k++) {
+            bminx = gx[k] < bminx ? gx[k] : bminx; bmaxx = gx[k] > bmaxx ? gx[k] : bmaxx;
+            bminy = gy[k] < bminy ? gy[k] : bminy; bmaxy = gy[k] > bmaxy ? gy[k] : bmaxy;
+            bminz = gz[k] < bminz ? gz[k] : bminz; bmaxz = gz[k] > bmaxz ? gz[k] : bmaxz;
+            mmax = gm[k] > mmax ? gm[k] : mmax;
+            const Real v2 = gvx[k] * gvx[k] + gvy[k] * gvy[k] + gvz[k] * gvz[k];
+            vmax2 = v2 > vmax2 ? v2 : vmax2;
+            gax[k] = gay[k] = gaz[k] = 0;
+            gtau[k] = big;
+        }
+        const Real vmax = sqrt_(vmax2);
+        Real nodeTau = big; // free-fall estimate from accepted nodes (for the whole group)
+        uint L = 0;
 
-        for (uint g = 0; g < nt; g += G) {
-            const uint gc = g + G <= nt ? G : nt - g;
-            for (uint k = 0; k < gc; k++) {
-                const uint s = tl[g + k];
-                gi[k] = s;
-                gx[k] = x[s]; gy[k] = y[s]; gz[k] = z[s]; gm[k] = m[s];
-                gvx[k] = vx[s]; gvy[k] = vy[s]; gvz[k] = vz[s];
-            }
-            Real bminx = gx[0], bmaxx = bminx, bminy = gy[0], bmaxy = bminy, bminz = gz[0], bmaxz = bminz, mmax = 0, vmax2 = 0;
-            for (uint k = 0; k < gc; k++) {
-                bminx = gx[k] < bminx ? gx[k] : bminx; bmaxx = gx[k] > bmaxx ? gx[k] : bmaxx;
-                bminy = gy[k] < bminy ? gy[k] : bminy; bmaxy = gy[k] > bmaxy ? gy[k] : bmaxy;
-                bminz = gz[k] < bminz ? gz[k] : bminz; bmaxz = gz[k] > bmaxz ? gz[k] : bmaxz;
-                mmax = gm[k] > mmax ? gm[k] : mmax;
-                const Real v2 = gvx[k] * gvx[k] + gvy[k] * gvy[k] + gvz[k] * gvz[k];
-                vmax2 = v2 > vmax2 ? v2 : vmax2;
-                gax[k] = gay[k] = gaz[k] = 0;
-                gtau[k] = big;
-            }
-            const Real vmax = sqrt_(vmax2);
-            Real nodeTau = big; // free-fall estimate from accepted nodes (for the whole group)
-            uint L = 0;
-
-            // Adds the pull of list entries [0, L) on the group's bodies.
-            auto flush = [&] {
-                for (uint j = 0; j < L; j++) {
-                    const Real sx = lx[j], sy = ly[j], sz = lz[j], sm = p.G * lm[j];
-                    for (uint k = 0; k < gc; k++) {
-                        const Real dx = sx - gx[k], dy = sy - gy[k], dz = sz - gz[k];
-                        const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
-                        const Real inv3 = r2 > 0 ? 1 / (r2 * sqrt_(r2)) : 0; // self (eps = 0): no force
-                        const Real s = sm * inv3;
-                        gax[k] += dx * s; gay[k] += dy * s; gaz[k] += dz * s;
-                    }
+        // Adds the pull of list entries [0, L) on the group's bodies.
+        auto flush = [&] {
+            for (uint j = 0; j < L; j++) {
+                const Real sx = lx[j], sy = ly[j], sz = lz[j], sm = p.G * lm[j];
+                for (uint k = 0; k < gc; k++) {
+                    const Real dx = sx - gx[k], dy = sy - gy[k], dz = sz - gz[k];
+                    const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
+                    const Real inv3 = r2 > 0 ? 1 / (r2 * sqrt_(r2)) : 0; // self (eps = 0): no force
+                    const Real s = sm * inv3;
+                    gax[k] += dx * s; gay[k] += dy * s; gaz[k] += dz * s;
                 }
-                inter += double(L) * gc;
-                L = 0;
-            };
+            }
+            inter += double(L) * gc;
+            L = 0;
+        };
 
-            for (uint node = 0; node < nodeCount;) {
-                const TreeNode<Real>& nd = nodes[node];
-                Real dx = bminx - nd.cx; dx = nd.cx - bmaxx > dx ? nd.cx - bmaxx : dx; dx = dx > 0 ? dx : 0;
-                Real dy = bminy - nd.cy; dy = nd.cy - bmaxy > dy ? nd.cy - bmaxy : dy; dy = dy > 0 ? dy : 0;
-                Real dz = bminz - nd.cz; dz = nd.cz - bmaxz > dz ? nd.cz - bmaxz : dz; dz = dz > 0 ? dz : 0;
-                const Real d2 = dx * dx + dy * dy + dz * dz;
-                // Never a node whose box overlaps the group's: with theta <= 1 the distance
-                // test alone excludes those too, up to rounding, and rounding matters: a leaf
-                // holding one body has crit 0 and a center of mass (m x / m) that may be one
-                // ulp off the body, which would then attract itself (in float, at 20 AU, an
-                // ulp is 2e-6: with softening 1e-5, an enormous self-force).
-                const bool apart = nd.minx > bmaxx || nd.maxx < bminx || nd.miny > bmaxy || nd.maxy < bminy;
-                if (apart && d2 > nd.crit * nd.crit) { // far from the whole group: one mass
+        for (uint node = 0; node < nodeCount;) {
+            const TreeNode<Real>& nd = nodes[node];
+            Real dx = bminx - nd.cx; dx = nd.cx - bmaxx > dx ? nd.cx - bmaxx : dx; dx = dx > 0 ? dx : 0;
+            Real dy = bminy - nd.cy; dy = nd.cy - bmaxy > dy ? nd.cy - bmaxy : dy; dy = dy > 0 ? dy : 0;
+            Real dz = bminz - nd.cz; dz = nd.cz - bmaxz > dz ? nd.cz - bmaxz : dz; dz = dz > 0 ? dz : 0;
+            const Real d2 = dx * dx + dy * dy + dz * dz;
+            // Never a node whose box overlaps the group's: with theta <= 1 the distance
+            // test alone excludes those too, up to rounding, and rounding matters: a leaf
+            // holding one body has crit 0 and a center of mass (m x / m) that may be one
+            // ulp off the body, which would then attract itself (in float, at 20 AU, an
+            // ulp is 2e-6: with softening 1e-5, an enormous self-force).
+            const bool apart = nd.minx > bmaxx || nd.maxx < bminx || nd.miny > bmaxy || nd.maxy < bminy;
+            if (apart && d2 > nd.crit * nd.crit) { // far from the whole group: one mass
+                if (L == LIST_CAP) flush();
+                lx[L] = nd.cx; ly[L] = nd.cy; lz[L] = nd.cz; lm[L] = nd.m; L++;
+                const Real dmin = sqrt_(d2) - nd.reach;
+                if (dmin > 0) {
+                    const Real r = sqrt_(dmin * dmin + p.eps2);
+                    const Real tn = p.eta * sqrt_(r * r * r / (p.G * (mmax + nd.m))) * invSqrt2;
+                    nodeTau = tn < nodeTau ? tn : nodeTau;
+                }
+                node = nd.next;
+            } else if (nd.leaf) { // opened leaf: its bodies, with exact pair steps where they can matter
+                for (uint j = nd.first; j < nd.first + nd.count; j++) {
                     if (L == LIST_CAP) flush();
-                    lx[L] = nd.cx; ly[L] = nd.cy; lz[L] = nd.cz; lm[L] = nd.m; L++;
-                    const Real dmin = sqrt_(d2) - nd.reach;
-                    if (dmin > 0) {
-                        const Real r = sqrt_(dmin * dmin + p.eps2);
-                        const Real tn = p.eta * sqrt_(r * r * r / (p.G * (mmax + nd.m))) * invSqrt2;
-                        nodeTau = tn < nodeTau ? tn : nodeTau;
+                    lx[L] = x[j]; ly[L] = y[j]; lz[L] = z[j]; lm[L] = m[j]; L++;
+                    const Real sx = x[j], sy = y[j], sz = z[j], svx = vx[j], svy = vy[j], svz = vz[j], sm = m[j];
+                    // Lower bound of j's pair step with any group member: distance to the
+                    // group's box, the heaviest member, the fastest possible relative speed
+                    // and the symmetrization (at most 1.5x shorter). The relaxed fly-by time
+                    // eta r/dv max(1, sqrt(r dv^2 eta / mu)) is never below
+                    // eta r sqrt(r eta / mu) (whatever dv) nor below eta r / vmax. If even the
+                    // bound is >= tauNeed, j can't make anyone in the group fast: skip the
+                    // exact steps for the group (most pairs of light particles).
+                    if (tauNeed <= 0) continue;
+                    {
+                        Real ex = bminx - sx; ex = sx - bmaxx > ex ? sx - bmaxx : ex; ex = ex > 0 ? ex : 0;
+                        Real ey = bminy - sy; ey = sy - bmaxy > ey ? sy - bmaxy : ey; ey = ey > 0 ? ey : 0;
+                        Real ez = bminz - sz; ez = sz - bmaxz > ez ? sz - bmaxz : ez; ez = ez > 0 ? ez : 0;
+                        const Real r2 = ex * ex + ey * ey + ez * ez + p.eps2, r = sqrt_(r2);
+                        const Real mu = p.G * (mmax + sm);
+                        const Real tff = p.eta * sqrt_(r2 * r / mu) * invSqrt2;
+                        const Real vrel = vmax + sqrt_(svx * svx + svy * svy + svz * svz);
+                        const Real fbSpeed = vrel > 0 ? p.eta * r / vrel : big;
+                        const Real fbRelaxed = p.eta * r * sqrt_(r * p.eta / mu);
+                        const Real tfb = fbSpeed > fbRelaxed ? fbSpeed : fbRelaxed;
+                        const Real bound = (tff < tfb ? tff : tfb) / Real(1.5);
+                        if (bound >= tauNeed) continue;
                     }
-                    node = nd.next;
-                } else if (nd.leaf) { // opened leaf: its bodies, with exact pair steps where they can matter
-                    for (uint j = nd.first; j < nd.first + nd.count; j++) {
-                        if (L == LIST_CAP) flush();
-                        lx[L] = x[j]; ly[L] = y[j]; lz[L] = z[j]; lm[L] = m[j]; L++;
-                        const Real sx = x[j], sy = y[j], sz = z[j], svx = vx[j], svy = vy[j], svz = vz[j], sm = m[j];
-                        // Lower bound of j's pair step with any group member: distance to the
-                        // group's box, the heaviest member, the fastest possible relative speed
-                        // and the symmetrization (at most 1.5x shorter). The relaxed fly-by time
-                        // eta r/dv max(1, sqrt(r dv^2 eta / mu)) is never below
-                        // eta r sqrt(r eta / mu) (whatever dv) nor below eta r / vmax. If even the
-                        // bound is >= tauNeed, j can't make anyone in the group fast: skip the
-                        // exact steps for the group (most pairs of light particles).
-                        if (tauNeed <= 0) continue;
-                        {
-                            Real ex = bminx - sx; ex = sx - bmaxx > ex ? sx - bmaxx : ex; ex = ex > 0 ? ex : 0;
-                            Real ey = bminy - sy; ey = sy - bmaxy > ey ? sy - bmaxy : ey; ey = ey > 0 ? ey : 0;
-                            Real ez = bminz - sz; ez = sz - bmaxz > ez ? sz - bmaxz : ez; ez = ez > 0 ? ez : 0;
-                            const Real r2 = ex * ex + ey * ey + ez * ez + p.eps2, r = sqrt_(r2);
-                            const Real mu = p.G * (mmax + sm);
-                            const Real tff = p.eta * sqrt_(r2 * r / mu) * invSqrt2;
-                            const Real vrel = vmax + sqrt_(svx * svx + svy * svy + svz * svz);
-                            const Real fbSpeed = vrel > 0 ? p.eta * r / vrel : big;
-                            const Real fbRelaxed = p.eta * r * sqrt_(r * p.eta / mu);
-                            const Real tfb = fbSpeed > fbRelaxed ? fbSpeed : fbRelaxed;
-                            const Real bound = (tff < tfb ? tff : tfb) / Real(1.5);
-                            if (bound >= tauNeed) continue;
-                        }
 #ifdef __clang__
 #pragma clang loop vectorize(enable) // clang's WebAssembly cost model otherwise declines (sqrt, division)
 #endif
-                        for (uint k = 0; k < gc; k++) {
-                            const Real t = pairStepBranchless(p, sx - gx[k], sy - gy[k], sz - gz[k],
-                                                              svx - gvx[k], svy - gvy[k], svz - gvz[k], gm[k] + sm);
-                            const bool self = j == gi[k];
-                            gtau[k] = (!self && t < gtau[k]) ? t : gtau[k];
-                        }
+                    for (uint k = 0; k < gc; k++) {
+                        const Real t = pairStepBranchless(p, sx - gx[k], sy - gy[k], sz - gz[k],
+                                                          svx - gvx[k], svy - gvy[k], svz - gvz[k], gm[k] + sm);
+                        const bool self = j == gi[k];
+                        gtau[k] = (!self && t < gtau[k]) ? t : gtau[k];
                     }
-                    node = nd.next;
-                } else {
-                    node++;
                 }
-            }
-            flush();
-            for (uint k = 0; k < gc; k++) {
-                const uint i = order[gi[k]]; // position in the set
-                ax[i] = gax[k]; ay[i] = gay[k]; az[i] = gaz[k];
-                tau[i] = gtau[k] < nodeTau ? gtau[k] : nodeTau;
+                node = nd.next;
+            } else {
+                node++;
             }
         }
-        arena.release(mark);
+        flush();
+        for (uint k = 0; k < gc; k++) {
+            const uint i = order[gi[k]]; // position in the set
+            ax[i] = gax[k]; ay[i] = gay[k]; az[i] = gaz[k];
+            tau[i] = gtau[k] < nodeTau ? gtau[k] : nodeTau;
+        }
         return inter;
     }
 

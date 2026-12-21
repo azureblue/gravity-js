@@ -279,17 +279,35 @@ level) improved from 1.4×10⁻³ to 4.6×10⁻⁴; tests 1–6 are unchanged.
   jump as the fast set changes: 30% worse on the collision), and the full tree with each far node's
   fast part subtracted as a monopole (no better, more work).
 
-  **Open: test 8** (two suns passing 3 units outside a 20000-body galaxy). The suns' orbit energy
-  changes by 3.0×10⁻⁴ (double) / 4.0×10⁻⁴ (float trees) with slow-on-fast kicks, 3.1×10⁻⁵ / 1.6×10⁻⁴
-  with the subtraction, 3.7–4.2×10⁻⁴ with fixed steps. The galaxy's tide changes that energy physically
-  (~0.1% of the pair's mutual pull), so this is only an error relative to a reference: a run with
-  η = 0.01, θ = 0.2 will tell which is right.
+  **Test 8** (two suns passing 3 units outside a 20000-body galaxy) looked worse at first, because the
+  galaxy's tide changes the suns' orbit energy physically. References: **+5.3×10⁻⁴** from the test itself
+  at η = 0.01, θ = 0.2 (32 minutes); +5.5×10⁻⁴ for the two suns alone, with tiny steps and exact sums, in
+  the frozen galaxy's field (`tests/suns_ref.cpp`). At the default η = 0.05 the adaptive run gives
+  −4.0×10⁻⁴ and fixed steps +3.7×10⁻⁴. That is η, not the trees or the kicks: the same suns around a
+  point mass (three bodies, direct sums) give +1.5×10⁻⁴ at η = 0.05, +4.6×10⁻⁴ at 0.02, +4.7×10⁻⁴ at
+  0.01, against +4.8×10⁻⁴ converged. η = 0.05 gives a pair of heavy bodies ~40 steps per pass, a
+  few percent of their binding energy, more than this small tidal change. Smaller η costs a lot in a
+  galaxy (0.02: 4× the time on the collision), because the particles around the core get faster steps
+  too. The test now prints the signed change next to the reference.
+
+### Threads
+
+The integrator runs on one worker; the tree walks (96% of a tree pass: the build is 1.2 of 26 ms at
+20000 bodies) are split across helpers. The headers call an optional `hhs::parallel` hook (serial when
+unset, as in the native tests, which check it with `std::thread`: bit-identical results).
+`hhs_threads.wasm` implements it with one shared memory: the job descriptor lives in shared statics,
+helpers block on an atomic counter (`memory.atomic.wait32`/`notify`) and take groups one at a time.
+Any change of the layout (capacity, thread count) starts over with a new memory, instance and helpers,
+since the helpers' stacks are part of it. 16384-body galaxy in Chrome: 47 ms per step on 1 thread, 28 on
+2, 22 on 4; results are bit-identical for any thread count. The rest is serial: deep levels' direct sums,
+gathers, builds and kicks.
 
 ### Next steps
 
-2. (rest) Several threads for the browser version (sets are independent below the top level; the top
-   level's tree walk splits by groups as on the CPU Barnes–Hut page). Reuse the top level's Morton order
-   between the full and the slow-on-fast tree (same positions, only masses differ).
+2. (rest) More of the step in parallel: the direct sums of mid-sized sets, gathers and kicks; the
+   independent subsets of a level (connected components, as in Jänes et al. 2014) on different threads.
+   A step criterion that resolves heavy pairs better than η = 0.05 without shrinking every light
+   particle's step around a galaxy's core.
 3. GPU: the outer level with the existing solvers; fast subsystems compacted (prefix sums), small ones
    integrated in one workgroup relative to their center of mass (float32 precision), large ones through
    the normal kernels.

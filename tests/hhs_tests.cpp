@@ -263,7 +263,8 @@ int main(int argc, char** argv) {
             s.add(r * std::cos(th), r * std::sin(th), -std::sin(th) * v + 0.06 * v * N(rng), std::cos(th) * v + 0.06 * v * N(rng), 1.0 / (n - 1));
         }
         // two suns on a relative orbit with closest approach 0.01, 3 units outside the galaxy (the
-        // galaxy's tide on the pair is ~0.1% of their mutual pull, so their orbit energy is a valid check)
+        // galaxy's tide on the pair is ~0.1% of their mutual pull and changes their orbit energy by a
+        // known amount: see below)
         const double q = 0.01, a = (0.3 + q) / 2, v = std::sqrt(2 * (2 / 0.3 - 1 / a));
         s.add(2.85, 0, 0, -v / 2, 1); s.add(3.15, 0, 0, v / 2, 1);
         return s;
@@ -283,8 +284,14 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         Stats st = run(s, 1, 0.001, mode == 1, [&] { minSep = std::min(minSep, s.dist(A, B)); }, true);
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        std::snprintf(buf, sizeof buf, "suns' orbit energy %.2e, closest %.3f, %.1f s, fast bodies/step %.0f",
-                      std::fabs(pairE() / P0 - 1), minSep, secs, st.fastBodies / 1000);
+        // The galaxy's tide changes the suns' orbit energy physically, so the check is the difference
+        // from a reference, not from 0: +5.3e-4 from this test with ETA8=0.01 THETA8=0.2 (32 min);
+        // +5.5e-4 for the two suns alone, with tiny steps and exact sums, in the field of the frozen
+        // galaxy (suns_ref). eta 0.05 resolves the pair's passes too coarsely for this (~40 steps per
+        // pass): the same suns around a point mass give +1.5e-4 at eta 0.05, +4.7e-4 at 0.01, against
+        // +4.8e-4 converged.
+        std::snprintf(buf, sizeof buf, "suns' orbit energy %+.2e (reference +5.3e-4), closest %.3f, %.1f s, fast bodies/step %.0f",
+                      pairE() / P0 - 1, minSep, secs, st.fastBodies / 1000);
         line(mode == 0 ? "fixed tree leapfrog dt = 0.001" : "HHS (trees), eta 0.05, dt = 0.001", (s.energy() - E0) / E0, st, buf);
     }
     }

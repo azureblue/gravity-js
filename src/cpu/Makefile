@@ -1,5 +1,5 @@
 # Same toolchain setup as test-world/src/mesh/cpp: freestanding clang -> wasm32 + SIMD128.
-all: nbody.wasm bh.wasm bh_shared.wasm hhs.wasm
+all: nbody.wasm bh.wasm bh_shared.wasm hhs.wasm hhs_threads.wasm
 
 nbody.wasm: nbody.cpp simd.hpp
 	clang --target=wasm32 \
@@ -88,5 +88,36 @@ hhs.wasm: hhs_wasm.cpp ../integrator/hhs.hpp ../integrator/hhs_core.hpp ../integ
 	-Wl,--strip-all \
 	hhs_wasm.cpp -o hhs.wasm
 
+# The same with threads: one shared memory, helper workers for the tree walks.
+hhs_threads.wasm: hhs_wasm.cpp ../integrator/hhs.hpp ../integrator/hhs_core.hpp ../integrator/tree.hpp
+	clang --target=wasm32 \
+	-O3 -msimd128 -matomics -mbulk-memory \
+	-DHHS_THREADS \
+	-std=c++20 \
+	-ffreestanding -fno-builtin \
+	-fno-exceptions -fno-rtti \
+	-fno-threadsafe-statics \
+	-fno-stack-protector \
+	-nostdlib -nostdinc++ \
+	-Wl,--import-memory \
+	-Wl,--shared-memory \
+	-Wl,--max-memory=2147483648 \
+	-Wl,--export=setup \
+	-Wl,--export=set_params \
+	-Wl,--export=load \
+	-Wl,--export=store \
+	-Wl,--export=count \
+	-Wl,--export=energy \
+	-Wl,--export=step \
+	-Wl,--export=leapfrog \
+	-Wl,--export=set_threads \
+	-Wl,--export=helper_loop \
+	-Wl,--export=stack_top \
+	-Wl,--export=__heap_base \
+	-Wl,--export=__stack_pointer \
+	-Wl,--no-entry \
+	-Wl,--strip-all \
+	hhs_wasm.cpp -o hhs_threads.wasm
+
 clean:
-	rm -f nbody.wasm bh.wasm bh_shared.wasm hhs.wasm
+	rm -f nbody.wasm bh.wasm bh_shared.wasm hhs.wasm hhs_threads.wasm

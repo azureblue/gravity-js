@@ -22,6 +22,76 @@ typedef unsigned int uint;
 
 extern "C" unsigned char __heap_base;
 
+// ---------- Threads (hhs_threads.wasm: shared memory, -matomics) ----------
+// The integrator runs on one worker; its tree walks (hhs::parallel) are split
+// across helper workers. Helpers block in helper_loop() on `gen`; run() bumps
+// it, everyone (the caller too) takes jobs from an atomic counter, and the
+// caller waits until every helper has finished the round. Everything here is
+// in the shared linear memory, so all instances see it.
+#ifdef HHS_THREADS
+struct Pool {
+    int gen;          // bumped per round (helpers wait on it)
+    int ready;        // helpers that entered helper_loop
+    int done;         // helpers finished with the current round
+    int helpers;      // helper count (threads - 1)
+    unsigned next;    // next job
+    unsigned jobs;
+    void (*fn)(void*, unsigned, unsigned);
+    void* ctx;
+};
+static Pool pool;
+
+static inline int aload(int* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
+static inline void wait32(int* p, int expected) { __builtin_wasm_memory_atomic_wait32(p, expected, -1); }
+static inline void notifyAll(int* p) { __builtin_wasm_memory_atomic_notify(p, 0xffffffffu); }
+
+static void work(unsigned thread) {
+    for (unsigned j; (j = __atomic_fetch_add(&pool.next, 1u, __ATOMIC_SEQ_CST)) < pool.jobs;) pool.fn(pool.ctx, j, thread);
+}
+
+static void runParallel(unsigned jobs, void (*fn)(void*, unsigned, unsigned), void* ctx) {
+    int r; // all helpers must be waiting in their loop before the first round
+    while ((r = aload(&pool.ready)) < pool.helpers) wait32(&pool.ready, r);
+    pool.fn = fn; pool.ctx = ctx; pool.jobs = jobs;
+    __atomic_store_n(&pool.next, 0u, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&pool.done, 0, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&pool.gen, 1, __ATOMIC_SEQ_CST);
+    notifyAll(&pool.gen);
+    work(0);
+    int d;
+    while ((d = aload(&pool.done)) < pool.helpers) wait32(&pool.done, d);
+}
+
+// Helper `thread` (1..threads-1): never returns (the worker is terminated).
+extern "C" void helper_loop(unsigned thread) {
+    int seen = aload(&pool.gen);
+    __atomic_fetch_add(&pool.ready, 1, __ATOMIC_SEQ_CST);
+    notifyAll(&pool.ready);
+    for (;;) {
+        int g;
+        while ((g = aload(&pool.gen)) == seen) wait32(&pool.gen, seen);
+        seen = g;
+        work(thread);
+        __atomic_fetch_add(&pool.done, 1, __ATOMIC_SEQ_CST);
+        notifyAll(&pool.done);
+    }
+}
+
+// Call before starting `threads - 1` helpers (and with no round running).
+extern "C" void set_threads(unsigned threads) {
+    pool.helpers = threads > 1 ? int(threads - 1) : 0;
+    __atomic_store_n(&pool.ready, 0, __ATOMIC_SEQ_CST);
+    hhs::parallel.threads = threads;
+    hhs::parallel.run = threads > 1 ? runParallel : nullptr;
+}
+
+// Per-thread stacks, below the arena (which grows at the end of memory).
+static const unsigned long STACK = 256ul * 1024;
+static const unsigned MAX_THREADS = 64;
+static char* stacks;
+extern "C" unsigned long stack_top(unsigned thread) { return (unsigned long)stacks + (thread + 1) * STACK; }
+#endif
+
 static hhs::Bodies<Real> B;
 static hhs::Params<Real> P;
 static hhs::Arena A;
@@ -59,6 +129,10 @@ extern "C" float* setup(uint capacity) {
     B.vx = carve<double>(at, capacity); B.vy = carve<double>(at, capacity); B.vz = carve<double>(at, capacity);
     B.m = carve<double>(at, capacity); W = carve<double>(at, capacity);
     IO = carve<float>(at, 8ul * capacity);
+#ifdef HHS_THREADS
+    stacks = (char*)at; // helper stacks (thread 0, the integrator's worker, keeps the module's own)
+    at += MAX_THREADS * STACK;
+#endif
     B.n = 0;
     A.base = (char*)at;
     A.used = 0;

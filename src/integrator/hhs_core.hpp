@@ -30,6 +30,15 @@ struct Stats {
     double fastBodies = 0;   // sum over level steps of fast-set sizes
 };
 
+// Optional parallel-for, set by a threaded build (the WebAssembly one): run
+// fn(ctx, job, thread) for every job in [0, jobs), thread < threads, and
+// return when all are done. Unset: everything runs on the calling thread.
+struct Parallel {
+    uint threads = 1;
+    void (*run)(uint jobs, void (*fn)(void*, uint job, uint thread), void* ctx) = nullptr;
+};
+inline Parallel parallel;
+
 // "Infinite" times are 1e30: finite in float too (inf * 0 would be NaN).
 static inline double sqrt_(double v) { return __builtin_sqrt(v); }
 static inline float sqrt_(float v) { return __builtin_sqrtf(v); } // not through double

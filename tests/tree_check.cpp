@@ -2,7 +2,9 @@
 // grouped walk vs the per-body walk vs direct sums (accelerations, pair steps,
 // time).
 #include "../src/integrator/hhs.hpp"
+#include <atomic>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -95,6 +97,27 @@ int main() {
             }
             std::printf("n = %5d, slow-on-fast (%d fast): rms error %.2e of the slow-only force (worst %.2e), %.2e of the full force, %6.1f ms, %.3g interactions\n",
                         n, nf, std::sqrt(num / den), worst, std::sqrt(num / denFull), ms, inter);
+        }
+        // 4. the grouped walk on 4 threads (hhs::parallel, std::thread here): bit-identical results?
+        {
+            p.groupSize = 32;
+            std::vector<double> a1(n), b1(n), c1(n), t1(n), a2(n), b2(n), c2(n), t2(n);
+            hhs::Tree<double>::compute(b, p, set.data(), n, 0.5, 8, ar, a1.data(), b1.data(), c1.data(), t1.data(), 0.001);
+            hhs::parallel.threads = 4;
+            hhs::parallel.run = [](uint jobs, void (*fn)(void*, uint, uint), void* ctx) {
+                std::atomic<uint> next{0};
+                std::vector<std::thread> ts;
+                for (uint t = 0; t < hhs::parallel.threads; t++)
+                    ts.emplace_back([&, t] { for (uint j; (j = next.fetch_add(1)) < jobs;) fn(ctx, j, t); });
+                for (auto& t : ts) t.join();
+            };
+            const auto t0 = std::chrono::steady_clock::now();
+            hhs::Tree<double>::compute(b, p, set.data(), n, 0.5, 8, ar, a2.data(), b2.data(), c2.data(), t2.data(), 0.001);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            hhs::parallel = {};
+            int diff = 0;
+            for (int i = 0; i < n; i++) diff += a1[i] != a2[i] || b1[i] != b2[i] || t1[i] != t2[i];
+            std::printf("n = %5d, grouped walk on 4 threads: %d bodies differ from 1 thread, %.1f ms\n", n, diff, ms);
         }
         for (uint group : {1u, 32u}) {
             p.groupSize = group;

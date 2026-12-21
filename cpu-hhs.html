@@ -51,6 +51,7 @@
   <div class="row two"><label for="integrator" title="Adaptive: hierarchical Hamiltonian splitting (Pelupessy et al. 2012). Every pair gets its own time step from its free-fall and fly-by times; bodies that need shorter steps than the current level are split off and integrated recursively in half steps, with forces among just them, so close passes are resolved without slowing down everything else. Fixed step: kick-drift-kick leapfrog with one step for all (what the other pages do).">Integrator</label>
     <select id="integrator"><option value="adaptive" selected>Adaptive (hierarchical)</option><option value="fixed">Fixed step</option></select>
   </div>
+  <div class="row two"><label for="threads" title="The integrator runs on one worker; its tree walks are split across this many threads (one shared memory: needs cross-origin isolation, e.g. serve.py).">Threads</label><select id="threads"></select></div>
   <div class="buttons">
     <button id="reset" title="R">Reset</button>
     <button id="pause" title="Space">Pause</button>

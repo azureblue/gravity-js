@@ -2,26 +2,25 @@
 // worker owns the bodies (double precision, in WebAssembly memory); the page
 // sends additions and step requests and draws the float copies it gets back.
 // Messages are handled in order, so additions sent during a step apply after it.
-let ex, mem, io = 0, capacity = 0;
+//
+// With threads (hhs_threads.wasm, needs cross-origin isolation) the memory is
+// shared and helper workers, started here, take the tree walks' groups. Any
+// change of the layout (capacity, thread count) starts over with a new memory,
+// instance and helpers: the helpers' stacks are part of the layout.
+const MAX_PAGES = 32768; // 2 GiB: hhs_threads.wasm's --max-memory
+let modules, ex, mem, io = 0, capacity = 0, threads = 1, helpers = [];
 
 const view = () => ({
   pos: new Float32Array(mem.buffer, io, 4 * capacity),
   vel: new Float32Array(mem.buffer, io + 16 * capacity, 4 * capacity),
 });
 
-// Room for `cap` bodies, keeping the current ones.
-function reserve(cap) {
-  if (cap <= capacity) return;
-  const n = ex.count();
-  let keep = null;
-  if (n > 0) {
-    ex.store();
-    const v = view();
-    keep = { pos: v.pos.slice(0, 4 * n), vel: v.vel.slice(0, 4 * n) };
-  }
-  capacity = cap;
-  io = ex.setup(cap); // may grow the memory
-  if (keep) load(keep.pos, keep.vel, 0);
+function copyBodies() {
+  const n = ex ? ex.count() : 0;
+  if (n === 0) return null;
+  ex.store();
+  const v = view();
+  return { pos: v.pos.slice(0, 4 * n), vel: v.vel.slice(0, 4 * n) };
 }
 
 function load(pos, vel, first) {
@@ -32,10 +31,10 @@ function load(pos, vel, first) {
 }
 
 // The module's imported memory has a linker-set minimum size: try a few.
-function instantiate(module) {
+function instantiate(module, shared) {
   for (const pages of [16, 64, 256, 1024]) {
     try {
-      mem = new WebAssembly.Memory({ initial: pages });
+      mem = shared ? new WebAssembly.Memory({ initial: pages, maximum: MAX_PAGES, shared: true }) : new WebAssembly.Memory({ initial: pages });
       return new WebAssembly.Instance(module, { env: { memory: mem } }).exports;
     } catch (e) {
       if (!(e instanceof WebAssembly.LinkError)) throw e;
@@ -44,22 +43,50 @@ function instantiate(module) {
   throw new Error('could not instantiate the integrator');
 }
 
+// New memory, instance and helpers for `cap` bodies on `t` threads, keeping `keep`.
+async function restart(cap, t, keep) {
+  helpers.forEach((h) => h.terminate());
+  helpers = [];
+  threads = modules.threaded ? t : 1;
+  const threaded = threads > 1;
+  ex = instantiate(threaded ? modules.threaded : modules.single, threaded);
+  capacity = cap;
+  io = ex.setup(cap); // may grow the memory
+  if (keep) load(keep.pos, keep.vel, 0);
+  if (!threaded) return;
+  ex.set_threads(threads);
+  await Promise.all(Array.from({ length: threads - 1 }, (_, k) => new Promise((resolve, reject) => {
+    const h = new Worker(new URL('./hhs_helper.js', self.location.href));
+    h.onmessage = (e) => e.data.type === 'ready' && resolve();
+    h.onerror = (e) => reject(new Error(`helper thread failed: ${e.message}`));
+    h.postMessage({ module: modules.threaded, memory: mem, t: k + 1 });
+    helpers.push(h);
+  })));
+}
+
+// Messages run one at a time, in order (restarts are awaited before the next).
+let queue = Promise.resolve();
 onmessage = (e) => {
-  const m = e.data;
+  queue = queue.then(() => handle(e.data)).catch((err) => postMessage({ type: 'error', message: String(err) }));
+};
+
+async function handle(m) {
   switch (m.type) {
     case 'init':
-      ex = instantiate(m.module);
-      capacity = 0;
-      postMessage({ type: 'ready' });
+      modules = { single: m.module, threaded: m.threadedModule ?? null };
+      await restart(1024, m.threads ?? 1, null);
+      postMessage({ type: 'ready', threads });
       break;
     case 'load': // replaces all bodies
-      capacity = 0;
-      reserve(m.capacity);
-      load(m.pos, m.vel, 0);
+      await restart(m.capacity, threads, { pos: m.pos, vel: m.vel });
+      break;
+    case 'threads':
+      await restart(capacity, m.threads, copyBodies());
+      postMessage({ type: 'threads', threads });
       break;
     case 'add': {
-      const n = ex.count(), add = m.pos.length / 4;
-      if (n + add > capacity) reserve(m.capacity);
+      const n = ex.count();
+      if (n + m.pos.length / 4 > capacity) await restart(m.capacity, threads, copyBodies());
       load(m.pos, m.vel, n);
       break;
     }
@@ -76,8 +103,8 @@ onmessage = (e) => {
       const pos = v.pos.slice(0, 4 * n), vel = v.vel.slice(0, 4 * n);
       let energy = null;
       if (m.energy) energy = ex.energy(p.G, p.eps2);
-      postMessage({ type: 'done', id: m.id, n, pos, vel, ms, steps: m.steps, stats, energy }, [pos.buffer, vel.buffer]);
+      postMessage({ type: 'done', id: m.id, n, pos, vel, ms, steps: m.steps, stats, energy, threads }, [pos.buffer, vel.buffer]);
       break;
     }
   }
-};
+}

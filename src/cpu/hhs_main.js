@@ -58,7 +58,21 @@ async function init() {
   const renderer = await Renderer.create(device, context, format);
   const camera = new Camera2D();
 
-  $('gpu').textContent = 'CPU: WebAssembly SIMD128 · 1 thread · double-precision state';
+  // Threads need one shared memory, so cross-origin isolation (serve.py sends the headers).
+  let threadedModule = null;
+  if (globalThis.crossOriginIsolated) {
+    try {
+      threadedModule = await WebAssembly.compileStreaming(fetch(new URL('./hhs_threads.wasm', import.meta.url)));
+    } catch (e) {
+      console.warn('Threads unavailable:', e);
+    }
+  }
+  const cores = navigator.hardwareConcurrency || 4;
+  const threadSel = $('threads');
+  for (let t = 1; t <= (threadedModule ? cores : 1); t++) threadSel.add(new Option(String(t), String(t), false, t === (threadedModule ? cores : 1)));
+  threadSel.disabled = !threadedModule;
+  $('gpu').textContent = `CPU: WebAssembly SIMD128 · double-precision state · ` +
+    (threadedModule ? `up to ${cores} threads` : '1 thread (run serve.py for threads)');
 
   // ---------- UI state ----------
   const ui = {
@@ -110,7 +124,7 @@ async function init() {
   worker.onerror = (e) => fail(`Integrator worker failed: ${e.message}`);
   await new Promise((resolve) => {
     worker.onmessage = (e) => e.data.type === 'ready' && resolve();
-    worker.postMessage({ type: 'init', module: wasmModule });
+    worker.postMessage({ type: 'init', module: wasmModule, threadedModule, threads: parseInt(threadSel.value, 10) });
   });
 
   // ---------- Simulation state (page side: what is drawn) ----------
@@ -122,6 +136,7 @@ async function init() {
   const view = { posBuffers: [], velBuffer: null, current: 0, count: 0 };
   let generation = 0; // bumped on reset: replies to older requests are dropped
   let requestId = 0;
+  let lastThreads = 1;
   let inFlight = false;
   let dirty = false;
   let simTime = 0;
@@ -232,7 +247,9 @@ async function init() {
     const id = ++requestId; // a reply to a request from before a reset is dropped
     worker.onmessage = (e) => {
       const r = e.data;
+      if (r.type === 'error') return fail(`Integrator worker failed: ${r.message}`);
       if (r.type !== 'done' || r.id !== id || gen !== generation) return;
+      lastThreads = r.threads;
       onStepped(r);
     };
     worker.postMessage({ type: 'step', id, adaptive: ui.integrator === 'adaptive', dt: ui.dt, steps, params: params(), energy: wantEnergy });
@@ -292,6 +309,11 @@ async function init() {
   $('count').addEventListener('change', (e) => {
     ui.count = parseInt(e.target.value, 10);
     reset({ fromPreset: false });
+  });
+  threadSel.addEventListener('change', () => {
+    worker.postMessage({ type: 'threads', threads: parseInt(threadSel.value, 10) });
+    msPerStep = 0;
+    stepsPerRequest = 1;
   });
   $('integrator').addEventListener('change', (e) => {
     ui.integrator = e.target.value;
@@ -376,6 +398,7 @@ async function init() {
       statsEl.textContent =
         `FPS          ${fps.toFixed(1)}\n` +
         `Bodies       ${n.toLocaleString()}\n` +
+        `Threads      ${lastThreads}\n` +
         `Steps/s      ${sps.toFixed(0)} (base steps)\n` +
         `Step time    ${msPerStep.toFixed(2)} ms\n` +
         `Per body     ${(last.interactions / Math.max(n, 1)).toFixed(0)} interactions/step\n` +
