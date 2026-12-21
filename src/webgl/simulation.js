@@ -329,7 +329,7 @@ export class WebGLSimulation {
     return this.states[this.current];
   }
 
-  step({ dt, G, softening, substeps, bodySoftening = 0, collisions = false, debrisSize = 100 }) {
+  step({ dt, G, softening, substeps, bodySoftening = 0, collisions = false, debrisSize = 100, debrisContact = 0.5 }) {
     const gl = this.gl;
     if (this.count === 0) {
       this.time += dt * substeps;
@@ -348,7 +348,7 @@ export class WebGLSimulation {
     gl.uniform1f(u.bodySoft, bodySoftening);
     gl.uniform1i(u.collisions, collisions ? 1 : 0);
     gl.uniform1f(u.debrisSize, debrisSize);
-    gl.uniform1f(u.debrisContact, Settings.physics.debrisContact);
+    gl.uniform1f(u.debrisContact, debrisContact);
     gl.uniform1f(u.massUnit, this.units?.mass ?? 1);
     gl.uniform1f(u.lengthAU, this.units?.lengthAU ?? 1);
     gl.uniform1i(u.realCount, this.real.length);

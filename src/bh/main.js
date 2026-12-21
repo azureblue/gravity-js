@@ -84,7 +84,7 @@ async function init() {
   presetSel.value = ui.preset;
   selectValue($('count'), ui.count);
 
-  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), debrisSize: (v) => `×${v >= 10 ? v.toFixed(0) : v.toPrecision(2)}`, budget: (v) => `${v} ms`, theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), debrisSize: (v) => `×${v >= 10 ? v.toFixed(0) : v.toPrecision(2)}`, debrisContact: (v) => `${Math.round(100 * v)}%`, budget: (v) => `${v} ms`, theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -102,7 +102,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'budget', 'theta', 'softening', 'bodySoftening', 'debrisSize', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'budget', 'theta', 'softening', 'bodySoftening', 'debrisSize', 'debrisContact', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   function reset({ fromPreset = true } = {}) {
@@ -249,7 +249,7 @@ async function init() {
       const pick = ui.traversal === 'auto' ? tuner.next() : { config: fixed[ui.traversal], tag: -1 };
       tag = pick.tag;
       const { traversal, leafSize } = pick.config;
-      sim.step(encoder, { dt: ui.dt, bodySoftening: ui.bodySoftening, collisions: ui.collisions, debrisSize: ui.debrisSize, units, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, traversal, leafSize }, timer);
+      sim.step(encoder, { dt: ui.dt, bodySoftening: ui.bodySoftening, collisions: ui.collisions, debrisSize: ui.debrisSize, debrisContact: ui.debrisContact, units, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, traversal, leafSize }, timer);
       sim.control.request(encoder);
       sim.soft.request(encoder);
       stepsSinceStats += steps;

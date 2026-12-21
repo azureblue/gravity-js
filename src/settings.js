@@ -88,7 +88,8 @@ export const Settings = {
         // A debris body's collision radius is this × its radius at rock density (it stands for a swarm of rocks;
         // at ×1 they would almost never meet). Particles only merge into planets, stars and black holes.
         debrisSize: 100,
-        // debris merges when closer than this share of its drawn (collision) size: the simulations are flat, so every
+        // debris merges when closer than this share of its drawn (collision) size (the "Debris contact" slider; the
+        // simulations are flat, so every
         // close pass in the plane is a hit, while in a real, thick disk only those that also line up in height are
         debrisContact: 0.5,
     },
