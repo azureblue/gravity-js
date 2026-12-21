@@ -34,7 +34,9 @@ uniform int realCount;
 uniform int realIndex[${REAL_MAX}];
 uniform float realRadius[${REAL_MAX}];
 uniform float bodySoft;
-uniform int collisions; // 1: real bodies that touch merge (src/shaders/body_softening.wgsl has the rules)
+uniform int collisions; // 1: real bodies that touch merge (src/shaders/body_softening.wgsl has the rules),
+                        // and they swallow the particles and debris inside them (accretion)
+uniform float debrisSize, massUnit, lengthAU;
 layout(location = 0) out vec4 posOut;
 
 vec4 realPos(int k) { int j = realIndex[k]; return texelFetch(posTex, ivec2(j % ${W}, j / ${W}), 0); }
@@ -56,6 +58,21 @@ int absorberOf(int t) {
     float reach = realRadius[t] + realRadius[j];
     if (dot(d, d) >= reach * reach) continue;
     if (best < 0 || heavierK(j, best)) best = j;
+  }
+  return best;
+}
+float debrisRadius(float m) { return debrisSize * 3.617e-3 * pow(max(m * massUnit, 0.0), 1.0 / 3.0) / lengthAU; }
+// The list slot of the real body that swallows a particle or debris body (p, type), -1 none:
+// the heaviest one it is inside (the real body's radius plus, for debris, its own).
+int swallowerOf(vec4 p, float type) {
+  float ri = type > 0.5 ? debrisRadius(p.w) : 0.0;
+  int best = -1;
+  for (int k = 0; k < realCount; k++) {
+    vec4 q = realPos(k);
+    if (q.w <= 0.0) continue;
+    vec3 d = q.xyz - p.xyz;
+    float reach = realRadius[k] + ri;
+    if (dot(d, d) < reach * reach && (best < 0 || heavierK(k, best))) best = k;
   }
   return best;
 }
@@ -98,7 +115,16 @@ void main() {
       acc += d * (q.w * (a * a * a - b * b * b));
     }
   }
-  if (collisions == 1 && v.w >= 1.5 && realCount > 1) {
+  if (collisions == 1 && v.w > -0.5 && v.w < 1.5 && p.w > 0.0 && realCount > 0) {
+    // a particle or debris body inside a real body is swallowed (unless that one is absorbed itself: next step)
+    int s = swallowerOf(p, floor(v.w + 0.5));
+    if (s >= 0 && absorberOf(s) < 0) {
+      posOut = vec4(p.xyz, 0.0);
+      velOut = vec4(0.0, 0.0, 0.0, -1.0);
+      return;
+    }
+  }
+  if (collisions == 1 && v.w >= 1.5 && realCount > 0) {
     // merging, from the state at the start of the step
     int self = me.y * ${W} + me.x, mine = -1;
     for (int k = 0; k < realCount; k++) if (realIndex[k] == self) mine = k;
@@ -127,6 +153,24 @@ void main() {
           mv += qv.xyz * q.w;
           float ko = floor(qv.w + 0.5);
           if (ko > kind && q.w * 2.0 >= heaviest) kind = ko;
+        }
+        // the particles and debris it swallows: every body, checked (at most REAL_MAX fragments do this)
+        int rows = textureSize(posTex, 0).y;
+        for (int y = 0; y < rows; y++) {
+          for (int x = 0; x < ${W}; x++) {
+            vec4 qv = texelFetch(velTex, ivec2(x, y), 0);
+            if (qv.w <= -0.5 || qv.w >= 1.5) continue;
+            vec4 q = texelFetch(posTex, ivec2(x, y), 0);
+            if (q.w <= 0.0) continue;
+            vec3 d = q.xyz - p.xyz;
+            float reach = realRadius[mine] + (qv.w > 0.5 ? debrisRadius(q.w) : 0.0);
+            if (dot(d, d) >= reach * reach || swallowerOf(q, floor(qv.w + 0.5)) != mine) continue;
+            float b = inversesqrt(dot(d, d) + eps2); // its pull (summed above) is now internal
+            acc -= d * (q.w * b * b * b);
+            m += q.w;
+            mx += q.xyz * q.w;
+            mv += qv.xyz * q.w;
+          }
         }
         p = vec4(mx / m, m);
         v = vec4(mv / m, kind);
@@ -283,7 +327,7 @@ export class WebGLSimulation {
     return this.states[this.current];
   }
 
-  step({ dt, G, softening, substeps, bodySoftening = 0, collisions = false }) {
+  step({ dt, G, softening, substeps, bodySoftening = 0, collisions = false, debrisSize = 100 }) {
     const gl = this.gl;
     if (this.count === 0) {
       this.time += dt * substeps;
@@ -301,6 +345,9 @@ export class WebGLSimulation {
     gl.uniform1f(u.dt, dt);
     gl.uniform1f(u.bodySoft, bodySoftening);
     gl.uniform1i(u.collisions, collisions ? 1 : 0);
+    gl.uniform1f(u.debrisSize, debrisSize);
+    gl.uniform1f(u.massUnit, this.units?.mass ?? 1);
+    gl.uniform1f(u.lengthAU, this.units?.lengthAU ?? 1);
     gl.uniform1i(u.realCount, this.real.length);
     if (this.real.length) {
       gl.uniform1iv(u['realIndex[0]'], this.real.map((r) => r[0]));

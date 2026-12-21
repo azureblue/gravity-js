@@ -1,5 +1,6 @@
 import { loadWGSL, withConsts } from './wgsl.js';
 import { REAL, bodyKind, bodyRadiusAU } from './bodies.js';
+import { Settings } from './settings.js';
 
 // Per-body softening of pairs of real bodies (planets, stars, black holes): see
 // shaders/body_softening.wgsl. The GPU pages run it after each step's kick + drift;
@@ -18,27 +19,57 @@ export class BodySoftening {
     const S = GPUBufferUsage.STORAGE;
     const ro = { type: 'read-only-storage' }, rw = { type: 'storage' };
     this.layout = device.createBindGroupLayout({
-      entries: [{ type: 'uniform' }, ro, rw, rw, rw, rw].map((buffer, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer })),
+      entries: [{ type: 'uniform' }, ro, rw, rw, rw, rw, rw, rw, rw].map((buffer, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer })),
+    });
+    // find reads the grid as read-only (its own layout; see the shader)
+    this.findLayout = device.createBindGroupLayout({
+      entries: [{ type: 'uniform' }, ro, rw, rw, rw, rw, ro, rw, rw].map((buffer, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer })),
     });
     const module = device.createShaderModule({ label: 'body softening', code: withConsts(source, { WG, RMAX }) });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
+    const findLayout = device.createPipelineLayout({ bindGroupLayouts: [this.findLayout] });
     this.p = {};
-    for (const entryPoint of ['collect', 'correct', 'refresh', 'absorber', 'merge', 'reset'])
-      this.p[entryPoint] = device.createComputePipeline({ label: `body softening ${entryPoint}`, layout, compute: { module, entryPoint } });
+    for (const entryPoint of ['collect', 'correct', 'refresh', 'absorber', 'merge', 'maxRadius', 'clearHeads', 'insert', 'find', 'prepare', 'append', 'apply', 'reset'])
+      this.p[entryPoint] = device.createComputePipeline({
+        label: `body softening ${entryPoint}`, layout: entryPoint === 'find' ? findLayout : layout, compute: { module, entryPoint },
+      });
     this.params = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.list = device.createBuffer({ size: 48 * RMAX, usage: S });
-    this.listCount = device.createBuffer({ size: 16, usage: S | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
-    this.readback = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    this.listCount = device.createBuffer({ size: 32, usage: S | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+    this.readback = device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     this.data = new ArrayBuffer(48);
     this.merged = 0; // bodies absorbed since load (read back)
+    this.mergeList = device.createBuffer({ size: 8 * 4096, usage: S });
+    this.bodyCap = 0; // per-body buffer (links: next in cell, absorber) and the hash grid: grown on demand
+    this.hashSize = 0;
     this.readBusy = false;
     this.bindGroups = new Map();
     this.active = false;
+    this.ensure(1);
   }
 
-  // ui: softening, bodySoftening (k), collisions (merge on contact), G; units; count, sources; hs: > 0
-  // when the solver uses the cubic spline with this support (TreePM).
-  configure({ softening, bodySoftening, collisions, G, units, count, sources = count, hs = 0 }) {
+  // Per-body buffers for n bodies, and a hash grid of about 2n cells.
+  ensure(n) {
+    const want = Math.min(Math.max(1024, 2 ** Math.ceil(Math.log2(Math.max(2 * n, 1)))), 1 << 20);
+    if (n <= this.bodyCap && want === this.hashSize) return;
+    const S = GPUBufferUsage.STORAGE;
+    if (n > this.bodyCap) {
+      this.links?.destroy();
+      this.bodyCap = Math.max(n, 2 * this.bodyCap, 1024);
+      this.links = this.device.createBuffer({ label: 'contacts links', size: 8 * this.bodyCap, usage: S });
+    }
+    if (want !== this.hashSize) {
+      this.heads?.destroy();
+      this.hashSize = want;
+      this.heads = this.device.createBuffer({ label: 'contacts grid', size: 4 * want, usage: S });
+    }
+    this.bindGroups.clear();
+  }
+
+  // ui: softening, bodySoftening (k), collisions (merge on contact: real bodies, and debris and
+  // particles, see body_softening.wgsl), debrisSize, G; units; count, sources; hs: > 0 when the
+  // solver uses the cubic spline with this support (TreePM).
+  configure({ softening, bodySoftening, collisions, debrisSize = 100, G, units, count, sources = count, hs = 0 }) {
     this.active = (bodySoftening > 0 || !!collisions) && count > 0;
     this.merging = !!collisions;
     if (!this.active) return;
@@ -53,17 +84,21 @@ export class BodySoftening {
     u[6] = count;
     u[7] = sources;
     u[8] = collisions ? 1 : 0;
+    f[9] = debrisSize;
+    f[10] = Settings.physics.debrisPlanetMass;
+    if (collisions) this.ensure(count);
+    u[11] = this.hashSize || 1024;
     this.device.queue.writeBuffer(this.params, 0, this.data);
   }
 
+  // The bind groups for the state in (pos, vel): [main, find's].
   bindGroup(clock, pos, vel) {
     const key = [clock, pos, vel];
     for (const [k, bg] of this.bindGroups) if (k.every((b, i) => b === key[i])) return bg;
     if (this.bindGroups.size > 8) this.bindGroups.clear();
-    const bg = this.device.createBindGroup({
-      layout: this.layout,
-      entries: [this.params, clock, pos, vel, this.list, this.listCount].map((buffer, binding) => ({ binding, resource: { buffer } })),
-    });
+    const entries = [this.params, clock, pos, vel, this.list, this.listCount, this.heads, this.links, this.mergeList]
+      .map((buffer, binding) => ({ binding, resource: { buffer } }));
+    const bg = [this.layout, this.findLayout].map((layout) => this.device.createBindGroup({ layout, entries }));
     this.bindGroups.set(key, bg);
     return bg;
   }
@@ -71,7 +106,8 @@ export class BodySoftening {
   // After the step's kick + drift (state in pos/vel; clock: the step control's buffer).
   encode(pass, clock, pos, vel) {
     if (!this.active) return;
-    pass.setBindGroup(0, this.bindGroup(clock, pos, vel));
+    const [bg, findBg] = this.bindGroup(clock, pos, vel);
+    pass.setBindGroup(0, bg);
     pass.setPipeline(this.p.collect);
     pass.dispatchWorkgroups(Math.ceil(this.count / WG));
     pass.setPipeline(this.p.correct);
@@ -81,6 +117,13 @@ export class BodySoftening {
         pass.setPipeline(this.p[k]);
         pass.dispatchWorkgroups(RMAX / 64);
       }
+      // debris and particles: accretion into real bodies, debris coagulation
+      const groups = Math.ceil(this.count / WG);
+      for (const [k, x] of [['maxRadius', groups], ['clearHeads', Math.ceil(this.hashSize / WG)], ['insert', groups], ['find', groups], ['prepare', groups], ['append', groups], ['apply', 4096 / 64]]) {
+        pass.setBindGroup(0, k === 'find' ? findBg : bg);
+        pass.setPipeline(this.p[k]);
+        pass.dispatchWorkgroups(x);
+      }
     }
     pass.setPipeline(this.p.reset);
     pass.dispatchWorkgroups(1);
@@ -88,7 +131,7 @@ export class BodySoftening {
 
   // New bodies: the merge counter starts again.
   reset() {
-    this.device.queue.writeBuffer(this.listCount, 0, new Uint32Array(4));
+    this.device.queue.writeBuffer(this.listCount, 0, new Uint32Array(8));
     this.merged = 0;
     this.epoch = (this.epoch ?? 0) + 1;
   }
@@ -96,7 +139,7 @@ export class BodySoftening {
   // Stats: read the merge counter back (call after the frame's steps; then collect() after submit).
   request(encoder) {
     if (this.readBusy || !this.active) return;
-    encoder.copyBufferToBuffer(this.listCount, 0, this.readback, 0, 16);
+    encoder.copyBufferToBuffer(this.listCount, 0, this.readback, 0, 32);
     this.readPending = true;
   }
   collect() {
@@ -130,7 +173,9 @@ export function radiusOf(pos, vel, i, units) {
 // The CPU pages: the same correction (and merging) on the state arrays after a step
 // (pos/vel: 4 floats per body, already kicked and drifted with dt and kick; G kick is the
 // velocity factor). Returns the number of bodies merged away.
-export function correctCpu(pos, vel, n, { softening, bodySoftening: k, collisions, G, units, dt, kick }) {
+// debris: also check particles and debris this step (the CPU pages do it every few steps: at
+// 65K bodies the grid search costs about as much as a step).
+export function correctCpu(pos, vel, n, { softening, bodySoftening: k, collisions, debrisSize = 100, G, units, dt, kick, debris = true }) {
   if (!(k > 0) && !collisions) return 0;
   const eps2 = Math.max(softening * softening, 1e-12);
   const real = [];
@@ -138,9 +183,124 @@ export function correctCpu(pos, vel, n, { softening, bodySoftening: k, collision
     const r = radiusOf(pos, vel, i, units);
     if (r > 0) real.push([i, r, pos[4 * i] - vel[4 * i] * dt, pos[4 * i + 1] - vel[4 * i + 1] * dt, pos[4 * i + 2] - vel[4 * i + 2] * dt]);
   }
-  if (real.length < 2) return 0;
-  if (k > 0) correctPairs(pos, vel, real, { k, eps2, G, dt, kick });
-  return collisions ? mergeCpu(pos, vel, real) : 0;
+  if (real.length >= 2 && k > 0) correctPairs(pos, vel, real, { k, eps2, G, dt, kick });
+  if (!collisions) return 0;
+  return (real.length >= 2 ? mergeCpu(pos, vel, real) : 0) + (debris ? mergeDebrisCpu(pos, vel, n, real, { debrisSize, units }) : 0);
+}
+
+// Debris and particles (body_softening.wgsl, "Debris and particles"): accretion into real bodies,
+// debris coagulation through a hash grid. Returns the number of bodies merged away.
+const ROCK_AU = 3.617e-3; // radius in AU of 1 solar mass at rock density
+function mergeDebrisCpu(pos, vel, n, real, { debrisSize, units }) {
+  const mUnit = units?.mass ?? 1, lAU = units?.lengthAU ?? 1;
+  const rk = (debrisSize * ROCK_AU) / lAU;
+  const heavier = (a, b) => pos[4 * a + 3] > pos[4 * b + 3] || (pos[4 * a + 3] === pos[4 * b + 3] && a < b);
+  // debris radii, and the largest
+  const rad = new Float64Array(n);
+  let maxR = 0, nd = 0;
+  for (let i = 0; i < n; i++) {
+    if (vel[4 * i + 3] > -0.5 && bodyKind(vel[4 * i + 3]) === 1 && pos[4 * i + 3] > 0) {
+      rad[i] = rk * Math.cbrt(pos[4 * i + 3] * mUnit);
+      if (rad[i] > maxR) maxR = rad[i];
+      nd++;
+    }
+  }
+  // the hash grid (as on the GPU: cells 4 × the largest radius, a linked list per cell)
+  const cs = 4 * maxR;
+  const H = 1 << Math.min(20, Math.max(10, Math.ceil(Math.log2(2 * nd + 1))));
+  const head = new Int32Array(H).fill(-1), next = new Int32Array(n);
+  const hash = (x, y, z) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & (H - 1);
+  if (cs > 0) {
+    for (let i = 0; i < n; i++) {
+      if (!(rad[i] > 0)) continue;
+      const h = hash(Math.floor(pos[4 * i] / cs), Math.floor(pos[4 * i + 1] / cs), Math.floor(pos[4 * i + 2] / cs));
+      next[i] = head[h];
+      head[h] = i;
+    }
+  }
+  const live = real.filter(([i]) => pos[4 * i + 3] > 0);
+  const realIdx = Int32Array.from(live, (r) => r[0]), realRad = Float64Array.from(live, (r) => r[1]);
+  const nr = realIdx.length;
+  const absorber = new Int32Array(n).fill(-1);
+  const victims = [];
+  for (let i = 0; i < n; i++) {
+    const w = vel[4 * i + 3];
+    if (w < -0.5 || w >= 1.5 || !(pos[4 * i + 3] > 0)) continue; // particles and debris only
+    const x = pos[4 * i], y = pos[4 * i + 1], z = pos[4 * i + 2];
+    const ri = rad[i];
+    let best = -1;
+    for (let r = 0; r < nr; r++) {
+      const o = realIdx[r];
+      const dx = pos[4 * o] - x, dy = pos[4 * o + 1] - y, dz = pos[4 * o + 2] - z, reach = realRad[r] + ri;
+      if (dx * dx + dy * dy + dz * dz < reach * reach && (best < 0 || heavier(o, best))) best = o;
+    }
+    if (best < 0 && ri > 0) {
+      // (the hash and "heavier" inlined: this runs for every debris body, every step)
+      const reach0 = ri + maxR, mi = pos[4 * i + 3];
+      const x0 = Math.floor((x - reach0) / cs), x1 = Math.floor((x + reach0) / cs);
+      const y0 = Math.floor((y - reach0) / cs), y1 = Math.floor((y + reach0) / cs);
+      const z0 = Math.floor((z - reach0) / cs), z1 = Math.floor((z + reach0) / cs);
+      let bestM = 0;
+      for (let gz = z0; gz <= z1; gz++)
+        for (let gy = y0; gy <= y1; gy++)
+          for (let gx = x0; gx <= x1; gx++) {
+            const h = (Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663) ^ Math.imul(gz, 83492791)) & (H - 1);
+            for (let j = head[h]; j >= 0; j = next[j]) {
+              const mj = pos[4 * j + 3];
+              if (j === i || mj < mi || (mj === mi && j > i)) continue; // not heavier
+              const dx = pos[4 * j] - x, dy = pos[4 * j + 1] - y, dz = pos[4 * j + 2] - z, reach = ri + rad[j];
+              if (dx * dx + dy * dy + dz * dz >= reach * reach) continue;
+              if (best < 0 || mj > bestM || (mj === bestM && j < best)) {
+                best = j;
+                bestM = mj;
+              }
+            }
+          }
+    }
+    if (best >= 0) {
+      absorber[i] = best;
+      victims.push(i);
+    }
+  }
+  // merges, by absorber; a victim whose absorber is absorbed itself waits a step
+  const byAbsorber = new Map();
+  for (const v of victims) {
+    const a = absorber[v];
+    if (absorber[a] >= 0) continue;
+    let list = byAbsorber.get(a);
+    if (!list) byAbsorber.set(a, (list = []));
+    list.push(v);
+  }
+  const planetMass = Settings.physics.debrisPlanetMass;
+  let merged = 0;
+  for (const [a, victims] of byAbsorber) {
+    let m = pos[4 * a + 3];
+    const ma = m;
+    let kind = bodyKind(vel[4 * a + 3]);
+    const mx = [0, 1, 2].map((c) => pos[4 * a + c] * m), mv = [0, 1, 2].map((c) => vel[4 * a + c] * m);
+    for (const v of victims) {
+      const mo = pos[4 * v + 3];
+      m += mo;
+      for (let c = 0; c < 3; c++) {
+        mx[c] += pos[4 * v + c] * mo;
+        mv[c] += vel[4 * v + c] * mo;
+      }
+      const ko = bodyKind(vel[4 * v + 3]);
+      if (ko > kind && mo * 2 >= ma) kind = ko;
+      pos[4 * v + 3] = 0;
+      vel[4 * v] = vel[4 * v + 1] = vel[4 * v + 2] = 0;
+      vel[4 * v + 3] = -1;
+      merged++;
+    }
+    if (kind === 1 && m * mUnit >= planetMass) kind = 2; // grown into a planet
+    for (let c = 0; c < 3; c++) {
+      pos[4 * a + c] = mx[c] / m;
+      vel[4 * a + c] = mv[c] / m;
+    }
+    pos[4 * a + 3] = m;
+    vel[4 * a + 3] = kind;
+  }
+  return merged;
 }
 
 function correctPairs(pos, vel, real, { k, eps2, G, dt, kick }) {

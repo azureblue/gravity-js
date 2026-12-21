@@ -108,7 +108,7 @@ function init() {
 
   const fmt = {
     dt: (v) => formatDuration(v, units),
-    softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'),
+    softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), debrisSize: (v) => `×${v >= 10 ? v.toFixed(0) : v.toPrecision(2)}`,
     budget: (v) => `${v} ms`,
     sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}`,
   };
@@ -128,7 +128,7 @@ function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'budget', 'softening', 'bodySoftening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'budget', 'softening', 'bodySoftening', 'debrisSize', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   function reset({ fromPreset = true } = {}) {
@@ -255,7 +255,7 @@ function init() {
     const steps = ui.paused ? 0 : stepsThisFrame(interval);
     if (steps > 0) {
       const q = timer.begin();
-      sim.step({ dt: ui.dt, G: ui.G, softening: ui.softening, substeps: steps, bodySoftening: ui.bodySoftening, collisions: ui.collisions });
+      sim.step({ dt: ui.dt, G: ui.G, softening: ui.softening, substeps: steps, bodySoftening: ui.bodySoftening, collisions: ui.collisions, debrisSize: ui.debrisSize });
       timer.end(q, steps);
       stepsSinceStats += steps;
     }

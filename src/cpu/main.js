@@ -87,7 +87,7 @@ async function init() {
   selectValue($('count'), ui.count);
   for (let t = 1; t <= cores; t++) $('threads').add(new Option(String(t), String(t), false, t === ui.threads));
 
-  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), debrisSize: (v) => `×${v >= 10 ? v.toFixed(0) : v.toPrecision(2)}`, sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -105,7 +105,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'softening', 'bodySoftening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'softening', 'bodySoftening', 'debrisSize', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Simulation state (CPU side) ----------
@@ -121,6 +121,7 @@ async function init() {
   let dirty = false;
   const control = new CpuStepControl(); // the step (adaptive or fixed) and the sim time
   let mergedCount = 0; // bodies merged away (on contact) since the reset
+  let contactStep = 0; // debris contacts are checked every 4th step (bodysoftening.js, correctCpu)
   let stepsThisFrame = 0;
   let stepsSinceStats = 0;
   let stepMs = 0;
@@ -248,7 +249,7 @@ async function init() {
           pos.set(r.pos, 4 * r.first); // `pos` may have grown meanwhile: same indices
           vel.set(r.vel, 4 * r.first);
         }
-        mergedCount += correctCpu(pos, vel, base.n, { ...ui, units, dt, kick }); // pairs of real bodies: their radii
+        mergedCount += correctCpu(pos, vel, base.n, { ...ui, units, dt, kick, debris: (contactStep++ & 3) === 0 }); // pairs of real bodies: their radii
         const ms = performance.now() - t0;
         stepMs = stepMs ? stepMs + 0.1 * (ms - stepMs) : ms;
         lastThreads = work.length;

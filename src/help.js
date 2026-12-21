@@ -57,7 +57,17 @@ const CONTROLS = {
   collisions: 'Planets, stars and black holes that touch (closer than the sum of their radii, as drawn at Size ×1) '
     + 'merge into one body: masses add, momentum and the center of mass are kept. The type is the heavier one\'s, or '
     + 'the higher type if their masses are within 2× (a planet hitting a star stays a star; anything hitting a black hole '
-    + 'becomes one). Particles and debris never merge (they stand for clouds of stars or dust).',
+    + 'becomes one). Debris and particles that end up inside one are swallowed, and debris merges with debris (see Debris '
+    + 'size ×). Particles never merge with each other (a galaxy\'s particles stand for clouds of stars).',
+  debrisSize: {
+    default: 'With Merge on contact: the collision size of debris, as a multiple of its size at rock density. Debris '
+      + 'touching heavier debris merges into it (it can grow into a planet), and debris and particles inside a planet, star '
+      + 'or black hole are swallowed. A debris body stands for a swarm of rocks, so its collision size is a choice: at ×1 '
+      + 'they would almost never meet. Log scale.',
+    'webgl.html': 'With Merge on contact: the collision size of debris (a multiple of its size at rock density) when a planet, '
+      + 'star or black hole swallows it. In WebGL2 debris doesn\'t merge with other debris (that needs a neighbor search '
+      + 'WebGL2 has no good way to do). Log scale.',
+  },
   G: 'The strength of gravity. The scenarios are made for 1; more makes everything orbit faster (and fall together).',
   brightness: 'How bright each body is drawn.',
   size: 'How large bodies are drawn, in pixels (at least).',

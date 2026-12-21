@@ -66,7 +66,22 @@ star; anything hitting a black hole becomes one). The absorbed body is left mass
 rather than removed, so buffers and indices stay as they are. Each body joins the heaviest heavier body it
 touches; one whose absorber is itself being absorbed waits a step, so pile-ups lose no mass. It runs in the
 same pass as the per-body softening (GPU), in JavaScript (CPU pages) and in the step shader (WebGL2).
-Particles and debris never merge.
+
+**Debris and particles merge too** (with "Merge on contact"):
+- **Accretion:** a particle or debris body inside a planet, star or black hole (its radius, plus the debris
+  body's own) is swallowed by the heaviest such.
+- **Coagulation:** debris touching heavier debris is absorbed by the heaviest it touches. A debris body's
+  collision radius is "Debris size ×" (`physics.debrisSize`, 100 by default) times its radius at rock density:
+  it stands for a swarm of rocks, and at ×1 they would almost never meet. Merged debris of
+  `physics.debrisPlanetMass` (1e-7 Suns) or more becomes a planet: the dust disk grows planetesimals.
+- Particles (a galaxy's stars) never merge with each other.
+- On the GPU a hash grid finds the touching debris (cells 4 × the largest debris radius, a linked list per
+  cell built with atomics; `src/shaders/body_softening.wgsl`), whatever the solver, so particle-mesh has it
+  too. It costs about 8 ms per step at 262K debris bodies on an Intel HD 630, little at the usual counts.
+  The CPU pages do the same in JavaScript, checking debris every 4th step (at 65K bodies the search costs
+  about as much as a step). WebGL2 has accretion only (no good way to search neighbors without atomics).
+- Masses are single precision on the GPU pages: dust of 1e-9 Suns falling into a Sun (mass 1) is below its
+  last digit, so that mass is lost to rounding (the CPU pages keep it).
 
 The adaptive (hierarchical) pages remain the accurate option: there only the bodies in the pass take short
 steps, and energy is conserved far better over long runs. Settings: `timeStep` in `src/settings.js`.

@@ -37,10 +37,10 @@ struct Params {
   lengthAU: f32,   // AU per length unit
   count: u32,
   sources: u32,
-  merge: u32,      // 1: overlapping real bodies merge
-  _a: u32,
-  _b: u32,
-  _c: u32,
+  merge: u32,      // 1: overlapping real bodies merge (and debris and particles, below)
+  debrisScale: f32, // debris collision radius: this × its radius at rock density
+  planetMass: f32, // solar masses: merged debris this heavy becomes a planet
+  hashSize: u32,   // cells of the debris hash grid (a power of 2)
 };
 
 struct StepClock {
@@ -53,7 +53,7 @@ struct Real {
   vel: vec4f,
   index: u32,
   absorber: i32,   // merging: list position of the body that absorbs this one, -1 none
-  _b: u32,
+  radius: f32,     // its true radius (simulation units), for accretion
   _c: u32,
 };
 
@@ -65,8 +65,24 @@ struct Real {
 struct Counters {
   count: atomic<u32>,
   merged: atomic<u32>, // bodies absorbed so far (stats)
+  maxR: atomic<u32>,   // the largest debris radius this step (f32 bits): the hash grid's cells are CELL × this
+  merges: atomic<u32>, // entries in mergeList
+  deep: atomic<u32>,   // 1: some debris has z != 0 (the search then covers 27 cells, else the 9 of its plane)
+  _a: u32,
+  _b: u32,
+  _c: u32,
 };
 @group(0) @binding(5) var<storage, read_write> counters: Counters;
+@group(0) @binding(6) var<storage, read_write> heads: array<atomic<i32>>; // hash grid: the first debris body per cell
+// per body i: links[2i] the next debris body in its cell (later: as an absorber, its first merge
+// list entry), links[2i + 1] its absorber (-1: none)
+@group(0) @binding(7) var<storage, read_write> links: array<atomic<i32>>;
+@group(0) @binding(8) var<storage, read_write> mergeList: array<vec2u>;   // (victim, absorber)
+// find's own views of the grid and the links (plain loads: atomic loads skip the cache on some
+// GPUs). WGSL allows two variables per binding if no entry point uses both; find has its own
+// bind group layout, with binding 6 read-only.
+@group(0) @binding(6) var<storage, read> headsR: array<i32>;
+@group(0) @binding(7) var<storage, read_write> linksR: array<i32>;
 
 @compute @workgroup_size(WG)
 fn collect(@builtin(global_invocation_id) gid: vec3u) {
@@ -76,7 +92,9 @@ fn collect(@builtin(global_invocation_id) gid: vec3u) {
   let p = pos[i];
   if (bodyKind(v.w) < PLANET || p.w <= 0.0) { return; }
   let slot = atomicAdd(&counters.count, 1u);
-  if (slot < RMAX) { list[slot] = Real(p, v, i, -1, 0u, 0u); }
+  if (slot < RMAX) {
+    list[slot] = Real(p, v, i, -1, bodyRadiusAU(bodyKind(v.w), p.w * params.massUnit) / params.lengthAU, 0u);
+  }
 }
 
 // GADGET-2 cubic-spline softened factor (as in treepm/shaders/short_range.wgsl).
@@ -205,7 +223,197 @@ fn merge(@builtin(global_invocation_id) gid: vec3u) {
   vel[me.index] = vec4f(mv / m, f32(kind));
 }
 
+// ---------- Debris and particles (params.merge) ----------
+// Accretion: a particle or debris body inside a real body (closer than the real body's radius
+// plus its own) is absorbed by it (the heaviest such). Coagulation: debris touching heavier
+// debris (the sum of their radii) is absorbed by the heaviest it touches. A debris body's
+// radius is debrisScale × its radius at rock density (a debris body stands for a swarm of
+// rocks: its collision size is a choice, not physics). Particles (a galaxy's stars, gas)
+// never coagulate. Merges follow the same rules as real bodies' (mass, momentum, center of
+// mass; a body whose absorber is itself absorbed waits a step); merged debris of planetMass
+// solar masses or more becomes a planet.
+//   maxRadius  the largest debris radius (the grid's cell size), absorberOf = -1
+//   clearHeads empties the hash grid
+//   insert     debris goes into its cell's list
+//   find       each particle and debris body: its absorber
+//   prepare    each body: no merge list entry yet
+//   append     victims whose absorber isn't absorbed itself go to mergeList (and the absorber notes its first entry)
+//   apply      one thread per absorber (its first list entry) merges all its victims
+
+const ROCK_AU: f32 = 3.617e-3; // radius in AU of a body of 1 solar mass at rock density (3000 kg/m³)
+const MERGE_MAX: u32 = 4096u;  // merges per step (more: the rest wait a step)
+const CELL: f32 = 4.0;         // hash grid cells: this × the largest debris radius
+
+fn debrisRadius(p: vec4f) -> f32 {
+  return params.debrisScale * ROCK_AU * pow(max(p.w * params.massUnit, 0.0), 1.0 / 3.0) / params.lengthAU;
+}
+
+fn cellOf(x: vec3f, cs: f32) -> vec3i {
+  return vec3i(floor(x / cs));
+}
+
+fn hashOf(c: vec3i) -> u32 {
+  return ((u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u)) & (params.hashSize - 1u);
+}
+
+fn heavierBody(a: u32, b: u32) -> bool {
+  let ma = pos[a].w;
+  let mb = pos[b].w;
+  return ma > mb || (ma == mb && a < b);
+}
+
+var<workgroup> wgMaxR: atomic<u32>;
+
+// (a workgroup's maximum first: one global atomic per workgroup, not per body)
+@compute @workgroup_size(WG)
+fn maxRadius(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  if (lid.x == 0u) { atomicStore(&wgMaxR, 0u); }
+  workgroupBarrier();
+  let i = gid.x;
+  if (i < params.count) {
+    atomicStore(&links[2u * i + 1u], -1);
+    let p = pos[i];
+    if (bodyKind(vel[i].w) == DEBRIS && p.w > 0.0) {
+      atomicMax(&wgMaxR, bitcast<u32>(debrisRadius(p)));
+      if (p.z != 0.0) { atomicStore(&counters.deep, 1u); } // rare: 3D bodies
+    }
+  }
+  workgroupBarrier();
+  if (lid.x == 0u) {
+    let m = atomicLoad(&wgMaxR);
+    if (m > 0u) { atomicMax(&counters.maxR, m); }
+  }
+}
+
+// After find: links[2i] (the cell lists are no longer needed) becomes "no merge list entry yet".
+@compute @workgroup_size(WG)
+fn prepare(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x < params.count) { atomicStore(&links[2u * gid.x], 0x7fffffff); }
+}
+
+@compute @workgroup_size(WG)
+fn clearHeads(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x < params.hashSize) { atomicStore(&heads[gid.x], -1); }
+}
+
+@compute @workgroup_size(WG)
+fn insert(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.count) { return; }
+  let p = pos[i];
+  let maxR = bitcast<f32>(atomicLoad(&counters.maxR));
+  if (bodyKind(vel[i].w) != DEBRIS || p.w <= 0.0 || maxR <= 0.0) { return; }
+  atomicStore(&links[2u * i], atomicExchange(&heads[hashOf(cellOf(p.xyz, CELL * maxR))], i32(i)));
+}
+
+@compute @workgroup_size(WG)
+fn find(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.count) { return; }
+  let p = pos[i];
+  let w = vel[i].w;
+  let kind = bodyKind(w);
+  if (w < -0.5 || p.w <= 0.0 || kind > DEBRIS) { return; }
+  let ri = select(0.0, debrisRadius(p), kind == DEBRIS);
+  var best = -1;
+  // accretion: the heaviest real body it is inside
+  let nr = min(atomicLoad(&counters.count), RMAX);
+  for (var j = 0u; j < nr; j++) {
+    let o = list[j].index;
+    let q = pos[o];
+    if (q.w <= 0.0) { continue; } // merged away this step
+    let reach = list[j].radius + ri; // (before this step's merges among real bodies: close enough)
+    let d = q.xyz - p.xyz;
+    if (dot(d, d) >= reach * reach) { continue; }
+    if (best < 0 || heavierBody(o, u32(best))) { best = i32(o); }
+  }
+  // coagulation: the heaviest heavier debris it touches, from the neighboring cells
+  let maxR = bitcast<f32>(atomicLoad(&counters.maxR));
+  if (best < 0 && kind == DEBRIS && maxR > 0.0) {
+    // cells are CELL × the largest radius: every partner (within ri + maxR <= 2 maxR) is in a
+    // cell overlapping the body's search box, 2 (or 1) cells per axis
+    let cs = CELL * maxR;
+    let reach = ri + maxR;
+    let lo = cellOf(p.xyz - vec3f(reach), cs);
+    let hi = cellOf(p.xyz + vec3f(reach), cs);
+    let deep = atomicLoad(&counters.deep) != 0u;
+    let zlo = select(cellOf(p.xyz, cs).z, lo.z, deep);
+    let zhi = select(cellOf(p.xyz, cs).z, hi.z, deep);
+    for (var cz = zlo; cz <= zhi; cz++) {
+      for (var cy = lo.y; cy <= hi.y; cy++) {
+        for (var cx = lo.x; cx <= hi.x; cx++) {
+          var j = headsR[hashOf(vec3i(cx, cy, cz))];
+          var guard = 0u;
+          loop {
+            if (j < 0 || guard > 4096u) { break; }
+            guard++;
+            let ju = u32(j);
+            if (ju != i && heavierBody(ju, i)) {
+              let q = pos[ju];
+              let reach = ri + debrisRadius(q);
+              let d = q.xyz - p.xyz;
+              if (dot(d, d) < reach * reach && (best < 0 || heavierBody(ju, u32(best)))) { best = j; }
+            }
+            j = linksR[2u * ju];
+          }
+        }
+      }
+    }
+  }
+  linksR[2u * i + 1u] = best;
+}
+
+@compute @workgroup_size(WG)
+fn append(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.count) { return; }
+  let a = atomicLoad(&links[2u * i + 1u]);
+  if (a < 0) { return; }
+  if (atomicLoad(&links[2u * u32(a) + 1u]) >= 0 || pos[u32(a)].w <= 0.0) { return; } // its absorber is absorbed itself: next step
+  let slot = atomicAdd(&counters.merges, 1u);
+  if (slot < MERGE_MAX) {
+    mergeList[slot] = vec2u(i, u32(a));
+    atomicMin(&links[2u * u32(a)], i32(slot)); // the absorber's first entry (apply)
+  }
+}
+
+@compute @workgroup_size(64)
+fn apply(@builtin(global_invocation_id) gid: vec3u) {
+  let t = gid.x;
+  let n = min(atomicLoad(&counters.merges), MERGE_MAX);
+  if (t >= n) { return; }
+  let a = mergeList[t].y;
+  if (atomicLoad(&links[2u * a]) != i32(t)) { return; } // the absorber's first entry does it
+  let pa = pos[a];
+  let va = vel[a];
+  var m = pa.w;
+  var mx = pa.xyz * pa.w;
+  var mv = va.xyz * pa.w;
+  var kind = bodyKind(va.w);
+  for (var s = t; s < n; s++) {
+    let e = mergeList[s];
+    if (e.y != a) { continue; }
+    let v = e.x;
+    let pv = pos[v];
+    let vv = vel[v];
+    m += pv.w;
+    mx += pv.xyz * pv.w;
+    mv += vv.xyz * pv.w;
+    let kv = bodyKind(vv.w);
+    if (kv > kind && pv.w * 2.0 >= pa.w) { kind = kv; }
+    pos[v] = vec4f(pv.xyz, 0.0);
+    vel[v] = vec4f(0.0, 0.0, 0.0, -1.0);
+    atomicAdd(&counters.merged, 1u);
+  }
+  if (kind == DEBRIS && m * params.massUnit >= params.planetMass) { kind = PLANET; } // grown into a planet
+  pos[a] = vec4f(mx / m, m);
+  vel[a] = vec4f(mv / m, f32(kind));
+}
+
 @compute @workgroup_size(1)
 fn reset() {
   atomicStore(&counters.count, 0u);
+  atomicStore(&counters.maxR, 0u);
+  atomicStore(&counters.merges, 0u);
+  atomicStore(&counters.deep, 0u);
 }

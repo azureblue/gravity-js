@@ -99,7 +99,7 @@ async function init() {
   selectValue($('count'), ui.count);
   for (let t = 1; t <= cores; t++) $('threads').add(new Option(String(t), String(t), false, t === ui.threads));
 
-  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), debrisSize: (v) => `×${v >= 10 ? v.toFixed(0) : v.toPrecision(2)}`, theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -117,7 +117,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'theta', 'softening', 'bodySoftening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'theta', 'softening', 'bodySoftening', 'debrisSize', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Simulation state (CPU side) ----------
@@ -133,6 +133,7 @@ async function init() {
   let dirty = false;
   const control = new CpuStepControl(); // the step (adaptive or fixed) and the sim time
   let mergedCount = 0; // bodies merged away (on contact) since the reset
+  let contactStep = 0; // debris contacts are checked every 4th step (bodysoftening.js, correctCpu)
   let stepsThisFrame = 0;
   let stepsSinceStats = 0;
   let stepMs = 0;
@@ -293,7 +294,7 @@ async function init() {
       shared.step({ theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group, kick: ui.G * kick, dt })
         .then(async (r) => {
           if (gen !== generation) return;
-          mergedCount += correctCpu(shared.posView(), shared.velView(), stepN, { ...ui, units, dt, kick }); // pairs of real bodies
+          mergedCount += correctCpu(shared.posView(), shared.velView(), stepN, { ...ui, units, dt, kick, debris: (contactStep++ & 3) === 0 }); // pairs of real bodies
           tuner.record(tag, r.buildMs + r.forceMs);
           finishStep(t0, r.buildMs, r.forceMs, r.interactions / stepN, r.threads);
           if (pending.length) await applyPending();
@@ -323,7 +324,7 @@ async function init() {
         b = Math.max(b, r.buildMs);
         f = Math.max(f, r.forceMs);
       }
-      mergedCount += correctCpu(pos, vel, stepN, { ...ui, units, dt, kick: kickDt }); // pairs of real bodies: their radii
+      mergedCount += correctCpu(pos, vel, stepN, { ...ui, units, dt, kick: kickDt, debris: (contactStep++ & 3) === 0 }); // pairs of real bodies: their radii
       tuner.record(tag, b + f);
       finishStep(t0, b, f, inter / stepN, work.length);
       inFlight = false;
