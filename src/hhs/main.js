@@ -17,6 +17,18 @@ function formatTime(t) {
   return timeUnit ? `${(t * timeUnit.scale).toFixed(3)} ${timeUnit.name}` : t.toFixed(2);
 }
 
+// Simulated time per second of real time (rate: sim time units per second), in
+// the scenario's unit if it has one: years or days per second for the solar system.
+let lastSimTime = null;
+function simSpeed(t, ms) {
+  const rate = lastSimTime === null || t < lastSimTime ? null : ((t - lastSimTime) * 1000) / ms;
+  lastSimTime = t;
+  if (rate === null) return '…';
+  if (!timeUnit) return `${rate.toPrecision(3)} time units/s`;
+  const years = rate * timeUnit.scale;
+  return years >= 0.5 ? `${years.toPrecision(3)} yr/s` : `${(years * 365.25).toPrecision(3)} days/s`;
+}
+
 function fail(msg) {
   const el = $('error');
   el.textContent = msg;
@@ -323,7 +335,8 @@ async function init() {
           : '') +
         (st?.overflows ? `Stack full   ${st.overflows}×\n` : '') +
         `Energy drift ${drift}\n` +
-        `Sim time     ${formatTime(sim.time)}`;
+        `Sim time     ${formatTime(sim.time)}\n` +
+        `Sim speed    ${simSpeed(sim.time, elapsed)}`;
       frames = 0;
       stepsSinceStats = 0;
       worstFrame = 0;

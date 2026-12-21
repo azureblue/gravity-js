@@ -17,6 +17,18 @@ function formatTime(t) {
   return timeUnit ? `${(t * timeUnit.scale).toFixed(3)} ${timeUnit.name}` : t.toFixed(2);
 }
 
+// Simulated time per second of real time (rate: sim time units per second), in
+// the scenario's unit if it has one: years or days per second for the solar system.
+let lastSimTime = null;
+function simSpeed(t, ms) {
+  const rate = lastSimTime === null || t < lastSimTime ? null : ((t - lastSimTime) * 1000) / ms;
+  lastSimTime = t;
+  if (rate === null) return '…';
+  if (!timeUnit) return `${rate.toPrecision(3)} time units/s`;
+  const years = rate * timeUnit.scale;
+  return years >= 0.5 ? `${years.toPrecision(3)} yr/s` : `${(years * 365.25).toPrecision(3)} days/s`;
+}
+
 // Timer pairs (first step of a frame): 0 = deposit, 1 = FFT solve, 2 = forces; 3 = render.
 const TIMER_DEPOSIT = 0, TIMER_FFT = 1, TIMER_FORCE = 2, TIMER_RENDER = 3;
 
@@ -268,7 +280,8 @@ async function init() {
             `GPU render   ${t[TIMER_RENDER].toFixed(2)} ms/frame\n` +
             `GPU busy     ${Math.min(100, (busy * fps) / 10).toFixed(0)} %\n`
           : 'GPU timing   unavailable\n') +
-        `Sim time     ${formatTime(sim.time)}`;
+        `Sim time     ${formatTime(sim.time)}\n` +
+        `Sim speed    ${simSpeed(sim.time, elapsed)}`;
       frames = 0;
       stepsSinceStats = 0;
       worstFrame = 0;
