@@ -396,6 +396,9 @@ async function init() {
 
   const statsEl = $('stats');
   let frames = 0;
+  // The screen redraws every frame whatever the workers do: FPS counts the
+  // frames that showed a new simulation state.
+  let updates = 0;
   let lastStats = performance.now();
 
   function frame(now) {
@@ -410,6 +413,7 @@ async function init() {
     camera.update(w / h);
 
     if (dirty) {
+      updates++;
       // Shared mode: straight from the workers' memory (a step may be writing it:
       // at worst a body is drawn half-updated for one frame).
       device.queue.writeBuffer(posBuffer, 0, shared ? shared.posView() : pos);
@@ -436,9 +440,10 @@ async function init() {
     const elapsed = now - lastStats;
     if (elapsed > 500) {
       const fps = (frames * 1000) / elapsed;
+      const ups = (updates * 1000) / elapsed;
       const sps = (stepsSinceStats * 1000) / elapsed;
       statsEl.textContent =
-        `FPS          ${fps.toFixed(1)}\n` +
+        (ui.paused ? `FPS          ${fps.toFixed(1)} (paused)\n` : `FPS          ${ups.toFixed(1)}  (screen ${fps.toFixed(0)})\n`) +
         `Bodies       ${n.toLocaleString()}\n` +
         `Threads      ${lastThreads}${shared ? ' (shared memory)' : ' (copying)'}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +
@@ -449,6 +454,7 @@ async function init() {
         `Variant      ${tuner.status}\n` +
         `Sim time     ${formatTime(simTime)}`;
       frames = 0;
+      updates = 0;
       stepsSinceStats = 0;
       lastStats = now;
     }

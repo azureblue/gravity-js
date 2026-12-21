@@ -346,6 +346,9 @@ async function init() {
 
   const statsEl = $('stats');
   let frames = 0;
+  // The screen redraws every frame whatever the workers do: FPS counts the
+  // frames that showed a new simulation state.
+  let updates = 0;
   let lastStats = performance.now();
 
   function frame(now) {
@@ -360,6 +363,7 @@ async function init() {
     camera.update(w / h);
 
     if (dirty) {
+      updates++;
       device.queue.writeBuffer(posBuffer, 0, pos);
       device.queue.writeBuffer(velBuffer, 0, vel);
       dirty = false;
@@ -384,11 +388,12 @@ async function init() {
     const elapsed = now - lastStats;
     if (elapsed > 500) {
       const fps = (frames * 1000) / elapsed;
+      const ups = (updates * 1000) / elapsed;
       const sps = (stepsSinceStats * 1000) / elapsed;
       const adaptive = ui.integrator === 'adaptive';
       const drift = E0 !== null && E !== null && E0 !== 0 ? Math.abs((E - E0) / E0).toExponential(1) : n > ui.energyMaxBodies ? `(n > ${ui.energyMaxBodies})` : '…';
       statsEl.textContent =
-        `FPS          ${fps.toFixed(1)}\n` +
+        (ui.paused ? `FPS          ${fps.toFixed(1)} (paused)\n` : `FPS          ${ups.toFixed(1)}  (screen ${fps.toFixed(0)})\n`) +
         `Bodies       ${n.toLocaleString()}\n` +
         `Threads      ${lastThreads}\n` +
         `Steps/s      ${sps.toFixed(0)} (base steps)\n` +
@@ -398,6 +403,7 @@ async function init() {
         `Energy drift ${drift}\n` +
         `Sim time     ${formatTime(simTime)}`;
       frames = 0;
+      updates = 0;
       stepsSinceStats = 0;
       lastStats = now;
     }

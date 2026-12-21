@@ -302,6 +302,9 @@ async function init() {
 
   const statsEl = $('stats');
   let frames = 0;
+  // The screen redraws every frame whatever the workers do: FPS counts the
+  // frames that showed a new simulation state.
+  let updates = 0;
   let lastStats = performance.now();
 
   function frame(now) {
@@ -316,6 +319,7 @@ async function init() {
     camera.update(w / h);
 
     if (dirty) {
+      updates++;
       device.queue.writeBuffer(posBuffer, 0, pos);
       device.queue.writeBuffer(velBuffer, 0, vel);
       dirty = false;
@@ -340,10 +344,11 @@ async function init() {
     const elapsed = now - lastStats;
     if (elapsed > 500) {
       const fps = (frames * 1000) / elapsed;
+      const ups = (updates * 1000) / elapsed;
       const sps = (stepsSinceStats * 1000) / elapsed;
       const pairs = sps * n * n;
       statsEl.textContent =
-        `FPS          ${fps.toFixed(1)}\n` +
+        (ui.paused ? `FPS          ${fps.toFixed(1)} (paused)\n` : `FPS          ${ups.toFixed(1)}  (screen ${fps.toFixed(0)})\n`) +
         `Bodies       ${n.toLocaleString()}\n` +
         `Threads      ${lastThreads}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +
@@ -351,6 +356,7 @@ async function init() {
         `Interactions ${pairs >= 1e9 ? (pairs / 1e9).toFixed(2) + ' G' : (pairs / 1e6).toFixed(1) + ' M'}/s\n` +
         `Sim time     ${formatTime(simTime)}`;
       frames = 0;
+      updates = 0;
       stepsSinceStats = 0;
       lastStats = now;
     }
