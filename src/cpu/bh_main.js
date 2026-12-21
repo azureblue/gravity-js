@@ -16,6 +16,7 @@ import { SharedEngine } from './bh_shared.js';
 import { Autotuner } from '../autotune.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
+import { CpuStepControl, bindAdaptive, formatStep } from '../stepcontrol.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -129,7 +130,7 @@ async function init() {
   let ready = false;
   let inFlight = false;
   let dirty = false;
-  let simTime = 0;
+  const control = new CpuStepControl(); // the step (adaptive or fixed) and the sim time
   let stepsThisFrame = 0;
   let stepsSinceStats = 0;
   let stepMs = 0;
@@ -217,6 +218,7 @@ async function init() {
 
   // New bodies go at the end: a step in flight only returns old indices.
   function addBodies(p, v) {
+    control.add(p);
     if (shared) {
       pending.push([p, v]);
       if (!inFlight) applyPending().then(runStep);
@@ -252,7 +254,7 @@ async function init() {
     vel = data.vel;
     massRef = data.massRef;
     speedScale = p.speedScale;
-    simTime = 0;
+    control.reset(pos, ui.dt);
 
     view.count = n;
     gpuCapacity = 0; // fresh buffers (and trails) for a new system
@@ -281,9 +283,11 @@ async function init() {
     const gen = generation;
     const t0 = performance.now();
     const { config, tag } = tuner.next();
+    control.configure(ui);
     if (shared) {
       const stepN = n;
-      shared.step({ theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group, kick: ui.G * ui.dt, dt: ui.dt })
+      const { dt, kick } = control.next(shared.posView(), shared.velView(), stepN);
+      shared.step({ theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group, kick: ui.G * kick, dt })
         .then(async (r) => {
           if (gen !== generation) return;
           tuner.record(tag, r.buildMs + r.forceMs);
@@ -294,12 +298,13 @@ async function init() {
         });
       return;
     }
+    const { dt, kick: kickDt } = control.next(pos, vel, n);
     const base = { type: 'step', pos, n, theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group };
     const work = slices();
     const stepN = n;
     Promise.all(work.map((s) => request(s.w, { ...base, first: s.first, count: s.count }))).then((results) => {
       if (gen !== generation) return;
-      const kick = ui.G * ui.dt, dt = ui.dt;
+      const kick = ui.G * kickDt;
       let inter = 0, b = 0, f = 0;
       for (const r of results) {
         const { idx, acc } = r;
@@ -328,7 +333,7 @@ async function init() {
     forceMs = ema(forceMs, f);
     interactionsPerBody = perBody;
     lastThreads = threads;
-    simTime += ui.dt;
+    control.done();
     stepsThisFrame++;
     stepsSinceStats++;
     dirty = true;
@@ -374,6 +379,7 @@ async function init() {
   $('pause').addEventListener('click', () => setPaused(!ui.paused));
   $('fit').addEventListener('click', () => camera.set(PRESETS[ui.preset].view));
   $('trails').addEventListener('change', (e) => setTrails(e.target.checked));
+  bindAdaptive(ui, $('adaptive'));
 
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -465,8 +471,9 @@ async function init() {
         `  forces     ${forceMs.toFixed(2)} ms (slowest worker)\n` +
         `Per body     ${interactionsPerBody.toFixed(0)} interactions\n` +
         `Variant      ${tuner.status}\n` +
-        `Sim time     ${formatTime(simTime)}\n` +
-        `Sim speed    ${simSpeed(simTime, elapsed)}`;
+        `Step         ${formatStep(control.dt, ui.dt, units, ui.adaptive)}\n` +
+        `Sim time     ${formatTime(control.time)}\n` +
+        `Sim speed    ${simSpeed(control.time, elapsed)}`;
       frames = 0;
       updates = 0;
       stepsSinceStats = 0;

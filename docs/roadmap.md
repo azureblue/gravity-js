@@ -6,8 +6,11 @@ still open. Background on the adaptive integrator: [close-encounters.md](close-e
 ## Where things stand
 
 - Eight pages:
-  - fixed-step solvers on the GPU (all pairs, Barnes–Hut, particle-mesh, TreePM)
-  - fixed-step solvers on the CPU (all pairs, Barnes–Hut)
+  - solvers on the GPU (all pairs, Barnes–Hut, particle-mesh, TreePM)
+  - solvers on the CPU (all pairs, Barnes–Hut)
+  - the solvers take one global step for all bodies, shortened while real bodies (planets, stars,
+    black holes) pass close (adaptive step, `src/stepcontrol.js`; dust is held to an energy budget and
+    doesn't shorten it)
   - the adaptive integrator (hierarchical Hamiltonian splitting) on the CPU (`cpu-hhs.html`) and on
     the GPU (`hhs.html`)
 - The adaptive integrator:
@@ -35,7 +38,13 @@ still open. Background on the adaptive integrator: [close-encounters.md](close-e
 - The radius functions move to one place (a WGSL include and a JS twin), so drawing and collisions
   can't disagree. `sizeScale` stays drawing-only.
 
-**Detection.**
+**On the solver pages** (the global adaptive step), contact is found where the step is chosen: the
+pairs kernel already compares every body with the list of real and heavy bodies
+(`step_control.wgsl`), so it can flag overlapping pairs for a merge pass before the step. Merging also
+bounds how far the global step can drop (the minimum is now a share of the slider, 10⁻⁵, below which a
+pass is simply under-resolved).
+
+**Detection** (the adaptive pages).
 - A pair can only touch if its pair step is tiny. A touching pair is therefore always fast at every
   level, and ends up together in the deepest set.
 - So detection costs nothing extra: wherever exact pair steps are computed (direct sums, opened tree

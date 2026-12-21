@@ -10,6 +10,7 @@ import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '
 import { Toolset } from '../tools.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
+import { bindAdaptive, formatStep } from '../stepcontrol.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -53,6 +54,8 @@ async function init() {
     requiredLimits: {
       maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
       maxBufferSize: adapter.limits.maxBufferSize,
+      // the short-range kernel binds 9 storage buffers (the default limit is 8; desktop GPUs offer more)
+      maxStorageBuffersPerShaderStage: Math.min(adapter.limits.maxStorageBuffersPerShaderStage, 16),
     },
   });
   device.lost.then((info) => fail(`WebGPU device lost: ${info.message}`));
@@ -116,7 +119,7 @@ async function init() {
     }
     const data = generatePreset(ui.preset, ui.count, scenarioSeed(), { heavyOnly: false });
     const v = p.view;
-    sim.load(data.pos, data.vel, { grid: ui.grid, box: { cx: v.cx, cy: v.cy, size: 2 * v.halfHeight * ui.boxScale } });
+    sim.load(data.pos, data.vel, { grid: ui.grid, box: { cx: v.cx, cy: v.cy, size: 2 * v.halfHeight * ui.boxScale }, dt: ui.dt });
     renderer.bindSimulation(sim);
     massRef = data.massRef;
     speedScale = p.speedScale;
@@ -142,6 +145,7 @@ async function init() {
     ui.count = parseInt(e.target.value, 10);
     reset({ fromPreset: false });
   });
+  bindAdaptive(ui, $('adaptive'));
   $('auto').checked = ui.autoSteps;
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
   // Leaf-bucket size of the short-range walk: the fastest depends on the GPU,
@@ -240,7 +244,8 @@ async function init() {
     if (steps > 0) {
       const pick = tuner.next();
       tag = pick.tag;
-      sim.step(encoder, { dt: ui.dt, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, leafSize: pick.config.leafSize }, timer);
+      sim.step(encoder, { dt: ui.dt, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, leafSize: pick.config.leafSize }, timer);
+      sim.control.request(encoder);
       stepsSinceStats += steps;
       if (wantStats) statsRequested = sim.requestStats(encoder);
     }
@@ -260,6 +265,7 @@ async function init() {
     timer.resolve(encoder, steps, tag);
     device.queue.submit([encoder.finish()]);
     timer.collect();
+    sim.control.collect();
     if (statsRequested) {
       sim.collectStats();
       wantStats = false;
@@ -298,6 +304,7 @@ async function init() {
             `GPU busy     ${Math.min(100, (busy * fps) / 10).toFixed(0)} %\n`
           : 'GPU timing   unavailable\n') +
         `Short walk   ${tuner.status}\n` +
+        `Step         ${formatStep(sim.control.dt, ui.dt, units, ui.adaptive)}\n` +
         `Sim time     ${formatTime(sim.time)}\n` +
         `Sim speed    ${simSpeed(sim.time, elapsed)}`;
       frames = 0;

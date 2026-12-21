@@ -64,6 +64,8 @@ struct Params {
 @group(0) @binding(12) var<storage, read> forceR: array<vec2f>;
 @group(0) @binding(13) var<storage, read> heavyR: array<vec4f>; // snapshot of heavy positions
 @group(0) @binding(15) var<storage, read_write> workT: array<vec2f>; // N x G (transposed)
+#include "../../shaders/step.wgsl"
+@group(0) @binding(16) var<storage, read> clock: StepClock; // this step's dt and kick (src/stepcontrol.js)
 
 // ---------------- FFT (one line per workgroup, in shared memory) ----------------
 
@@ -346,7 +348,7 @@ fn integrate(@builtin(global_invocation_id) gid: vec3u) {
     acc += d * (params.gconst * q.w * r * r * r);
   }
   let vi = vel[i];
-  let v = vi.xy + acc * params.dt;
+  let v = vi.xy + acc * clock.kick;
   vel[i] = vec4f(v, vi.z, vi.w);
-  posRW[i] = vec4f(p.xy + v * params.dt, p.z, p.w);
+  posRW[i] = vec4f(p.xy + v * clock.dt, p.z, p.w);
 }

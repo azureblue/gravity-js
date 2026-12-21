@@ -9,6 +9,8 @@
 @group(0) @binding(4) var<storage, read_write> posOut: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> velOut: array<vec4f>;
 @group(0) @binding(6) var<storage, read_write> counter: array<atomic<u32>, 4>;
+#include "../../shaders/step.wgsl"
+@group(0) @binding(10) var<storage, read> clock: StepClock; // this step's dt and kick (src/stepcontrol.js)
 
 #include "escape_of.wgsl"
 
@@ -64,9 +66,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id)
     }
 
     let vi = velIn[k];
-    let v = vi.xyz + acc * (params.G * params.dt);
+    let v = vi.xyz + acc * (params.G * clock.kick);
     velOut[k] = vec4f(v, vi.w);
-    posOut[k] = vec4f(p.xyz + v * params.dt, p.w);
+    posOut[k] = vec4f(p.xyz + v * clock.dt, p.w);
   }
 
   // Interaction counter (in units of 64 to avoid u32 overflow).

@@ -24,6 +24,30 @@ Eight pages:
 - `hhs.html`: the same integrator on the GPU (64-bit fixed-point state, a tree for all bodies, direct sums
   for the fast subsets); tests in `tests/hhs_gpu.html`.
 
+## Adaptive step (the six solver pages)
+
+Close passes of heavy bodies used to fling them out: two suns passing within 0.01 AU take a fixed step that
+is 30 times their orbit's time scale, each kick overshoots, and they leave with ten times the energy they came
+with. The solver pages (all but the two adaptive ones) now have **Adaptive step** (on by default,
+`src/stepcontrol.js`, `src/shaders/step_control.wgsl`):
+
+- Every body takes the same step, chosen anew each step: η = 0.05 times the shortest time scale (free fall
+  or fly-by, with softening) of the pairs that matter, at most the Time step slider's value.
+- Pairs of planets, stars and black holes always matter. Pairs with a particle or debris (dust, a galaxy's
+  stars) are held to an energy budget instead: they get a longer step while a pass at that step stays
+  within 10⁻⁵ of the system's energy scale M²/R. So dust doesn't slow anything down, even around a galaxy's
+  core, while two suns passing (or a planet thrown at a star) slow the whole simulation for as long as the
+  pass lasts. The stats show the current step ("Step  2.79 h (max)", or "(3% of max)" during a pass).
+- Only bodies that can matter are compared: every body against a short list of the real bodies and those
+  heavy enough to need a shorter step. On the GPU it all stays on the GPU (dt and the sim time live in a
+  small buffer; no read-back in the loop), and a step costs no more than before when nothing is close.
+- The leapfrog stays second order with a changing step (kick by the mean of the last and the next step).
+- Two suns on an e = 0.9 orbit with pericenter 0.01 or 0.001 AU (solar softening): the fixed step ends the
+  orbit with 9–12 times the energy, the adaptive step within 1% (all-pairs, Barnes–Hut and particle-mesh).
+
+The adaptive (hierarchical) pages remain the accurate option: there only the bodies in the pass take short
+steps, and energy is conserved far better over long runs. Settings: `timeStep` in `src/settings.js`.
+
 ## Settings
 
 Every tunable value is in `src/settings.js`: the scenario and its seed, each scenario's time step, softening,
@@ -249,6 +273,8 @@ compute vs. render, using timestamp queries.
 - `src/renderer.js`: additive particles into an `rgba16float` target, then tonemapped to the canvas.
 - `src/camera2d.js`: orthographic pan/zoom camera.
 - `src/settings.js`: all tunable values, with URL overrides.
+- `src/stepcontrol.js` + `src/shaders/step_control.wgsl`: the adaptive global step (GPU and CPU versions);
+  `src/shaders/step.wgsl`: the solvers' view of it (this step's dt and kick).
 - `src/gpu.js`: the GPU select (browsers don't list GPUs: it asks with each power preference and lists the
   distinct ones that answer; `gpu.adapter` in the settings).
 - `src/units.js`: real units. The solvers use G = 1; each scenario says what 1 is: planetary systems

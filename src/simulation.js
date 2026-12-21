@@ -1,5 +1,6 @@
 import { loadWGSL, withConsts } from './wgsl.js';
 import { grownCapacity, copyBodies, appendBodies, makeScratch } from './append.js';
+import { StepControl } from './stepcontrol.js';
 
 // Owns the body buffers and the gravity compute pipeline.
 // Positions are ping-ponged (every invocation reads all positions, so we can't
@@ -7,16 +8,20 @@ import { grownCapacity, copyBodies, appendBodies, makeScratch } from './append.j
 // and are updated in place.
 export class Simulation {
   static async create(device) {
-    return new Simulation(device, await loadWGSL(new URL('./shaders/allpairs.wgsl', import.meta.url)));
+    const [source, control] = await Promise.all([
+      loadWGSL(new URL('./shaders/allpairs.wgsl', import.meta.url)),
+      StepControl.create(device),
+    ]);
+    return new Simulation(device, source, control);
   }
 
-  constructor(device, source) {
+  constructor(device, source, control) {
     this.device = device;
     this.source = source;
+    this.control = control; // the step (adaptive or fixed) and the sim time
     this.count = 0;
     this.heavy = 0; // number of bodies (stored first) that attract in "heavy only" mode
     this.current = 0; // index of the position buffer holding the latest state
-    this.time = 0;
 
     // Explicit layout so every kernel variant can share the same bind groups.
     this.bindGroupLayout = device.createBindGroupLayout({
@@ -25,6 +30,7 @@ export class Simulation {
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       ],
     });
     this.pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.bindGroupLayout] });
@@ -66,14 +72,20 @@ export class Simulation {
 
   // positions/velocities: Float32Array of length 4 * count.
   // heavy: how many leading bodies act as sources in "heavy only" mode.
-  load(positions, velocities, heavy = 0) {
+  // dt: the largest step (the adaptive step starts at dt / 1024 and grows).
+  load(positions, velocities, heavy = 0, dt = 0.001) {
     this.destroyBuffers();
     this.count = positions.length / 4;
     this.heavy = heavy;
     this.allocate(grownCapacity(this.count));
     this.device.queue.writeBuffer(this.posBuffers[0], 0, positions);
     this.device.queue.writeBuffer(this.velBuffer, 0, velocities);
-    this.time = 0;
+    this.control.reset(positions, dt);
+  }
+
+  // Simulated time (read back from the GPU, a frame or so behind).
+  get time() {
+    return this.control.time;
   }
 
   // Buffers for `capacity` bodies; the state starts in posBuffers[0].
@@ -92,9 +104,11 @@ export class Simulation {
           { binding: 1, resource: { buffer: this.posBuffers[k] } },
           { binding: 2, resource: { buffer: this.posBuffers[1 - k] } },
           { binding: 3, resource: { buffer: this.velBuffer } },
+          { binding: 4, resource: { buffer: this.control.buffer } },
         ],
       }),
     );
+    this.control.forget();
     this.current = 0;
     this.version = (this.version ?? 0) + 1; // renderer must rebind
   }
@@ -122,6 +136,7 @@ export class Simulation {
       scratch: this.scratch,
     });
     this.count += k;
+    this.control.add(pos, this.count);
   }
 
   get positionBuffer() {
@@ -133,9 +148,11 @@ export class Simulation {
     return heavyOnly && this.heavy > 0 ? this.heavy : this.count;
   }
 
-  // Encodes `substeps` integration steps into one compute pass.
-  step(encoder, { dt, G, softening, substeps, heavyOnly }, timestampWrites) {
-    this.paramsF32[0] = dt;
+  // Encodes `substeps` integration steps into one compute pass. Each step's dt is
+  // chosen on the GPU (stepcontrol.js): opts.dt is the largest; eta, adaptive.
+  step(encoder, opts, timestampWrites) {
+    const { G, softening, substeps, heavyOnly } = opts;
+    this.control.configure(opts);
     this.paramsF32[1] = G;
     this.paramsF32[2] = Math.max(softening * softening, 1e-12);
     this.paramsU32[3] = this.count;
@@ -144,14 +161,15 @@ export class Simulation {
 
     const workgroups = Math.ceil(this.count / this.bodiesPerWorkgroup);
     const pass = encoder.beginComputePass({ label: 'gravity', timestampWrites });
-    pass.setPipeline(this.pipeline);
     for (let s = 0; s < substeps; s++) {
+      this.control.begin(pass, this.posBuffers[this.current], this.velBuffer);
+      pass.setPipeline(this.pipeline);
       pass.setBindGroup(0, this.bindGroups[this.current]);
       pass.dispatchWorkgroups(workgroups);
+      this.control.finish(pass);
       this.current = 1 - this.current;
     }
     pass.end();
-    this.time += dt * substeps;
   }
 
   destroyBuffers() {

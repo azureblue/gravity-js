@@ -16,6 +16,7 @@ import { Toolset } from '../tools.js';
 import { grownCapacity } from '../append.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
+import { CpuStepControl, bindAdaptive, formatStep } from '../stepcontrol.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -117,7 +118,7 @@ async function init() {
   let ready = false;
   let inFlight = false;
   let dirty = false;
-  let simTime = 0;
+  const control = new CpuStepControl(); // the step (adaptive or fixed) and the sim time
   let stepsThisFrame = 0;
   let stepsSinceStats = 0;
   let stepMs = 0;
@@ -193,6 +194,7 @@ async function init() {
     pos = np;
     vel = nv;
     n = pos.length / 4;
+    control.add(p);
     view.count = n;
     ensureGpuBuffers();
     dirty = true;
@@ -214,7 +216,7 @@ async function init() {
     vel = data.vel;
     massRef = data.massRef;
     speedScale = p.speedScale;
-    simTime = 0;
+    control.reset(pos, ui.dt);
 
     view.count = n;
     gpuCapacity = 0; // fresh buffers (and trails) for a new system
@@ -230,7 +232,10 @@ async function init() {
     inFlight = true;
     const gen = generation;
     const t0 = performance.now();
-    const base = { type: 'step', pos, n, dt: ui.dt, G: ui.G, eps2: Math.max(ui.softening ** 2, 1e-12) };
+    control.configure(ui);
+    const { dt, kick } = control.next(pos, vel, n);
+    // The kernel kicks by G dt: a kick of `kick` with a drift of `dt` is G kick / dt.
+    const base = { type: 'step', pos, n, dt, G: (ui.G * kick) / dt, eps2: Math.max(ui.softening ** 2, 1e-12) };
     const work = slices();
     Promise.all(work.map((s) =>
       request(s.w, { ...base, first: s.first, count: s.count, vel: vel.slice(4 * s.first, 4 * (s.first + s.count)) })))
@@ -243,7 +248,7 @@ async function init() {
         const ms = performance.now() - t0;
         stepMs = stepMs ? stepMs + 0.1 * (ms - stepMs) : ms;
         lastThreads = work.length;
-        simTime += ui.dt;
+        control.done();
         stepsThisFrame++;
         stepsSinceStats++;
         dirty = true;
@@ -280,6 +285,7 @@ async function init() {
   $('pause').addEventListener('click', () => setPaused(!ui.paused));
   $('fit').addEventListener('click', () => camera.set(PRESETS[ui.preset].view));
   $('trails').addEventListener('change', (e) => setTrails(e.target.checked));
+  bindAdaptive(ui, $('adaptive'));
 
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -367,8 +373,9 @@ async function init() {
         `Steps/s      ${sps.toFixed(0)}\n` +
         `Step time    ${stepMs.toFixed(2)} ms (wall clock)\n` +
         `Interactions ${pairs >= 1e9 ? (pairs / 1e9).toFixed(2) + ' G' : (pairs / 1e6).toFixed(1) + ' M'}/s\n` +
-        `Sim time     ${formatTime(simTime)}\n` +
-        `Sim speed    ${simSpeed(simTime, elapsed)}`;
+        `Step         ${formatStep(control.dt, ui.dt, units, ui.adaptive)}\n` +
+        `Sim time     ${formatTime(control.time)}\n` +
+        `Sim speed    ${simSpeed(control.time, elapsed)}`;
       frames = 0;
       updates = 0;
       stepsSinceStats = 0;

@@ -11,10 +11,12 @@
 // anything: in "all pairs" mode sources == count; in "heavy only" mode the
 // heavy bodies are stored first and sources == their number (cost N * sources).
 //
-// Integration is symplectic Euler (kick then drift), equivalent to leapfrog.
+// Integration is symplectic Euler (kick then drift), equivalent to leapfrog. The
+// step (dt, and the kick (previous dt + dt) / 2) comes from the clock, which the
+// adaptive step control sets (src/stepcontrol.js).
 
 struct Params {
-  dt: f32,
+  _dt: f32,
   G: f32,
   eps2: f32,
   count: u32,
@@ -28,6 +30,8 @@ struct Params {
 @group(0) @binding(1) var<storage, read> posIn: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> posOut: array<vec4f>;
 @group(0) @binding(3) var<storage, read_write> vel: array<vec4f>;
+#include "step.wgsl"
+@group(0) @binding(4) var<storage, read> clock: StepClock;
 
 var<workgroup> tile: array<vec4f, WG>;
 
@@ -68,14 +72,14 @@ fn main(@builtin(workgroup_id) wid: vec3u,
     workgroupBarrier();
   }
 
-  let kick = params.G * params.dt;
+  let kick = params.G * clock.kick;
   for (var b = 0u; b < BPT; b++) {
     let i = base + b * WG;
     if (i < n) {
       let vi = vel[i];
       let v = vi.xyz + a[b] * kick;
       vel[i] = vec4f(v, vi.w); // w: body type (drawing only), carried along
-      posOut[i] = vec4f(p[b].xyz + v * params.dt, p[b].w);
+      posOut[i] = vec4f(p[b].xyz + v * clock.dt, p[b].w);
     }
   }
 }

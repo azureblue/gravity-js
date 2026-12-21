@@ -52,6 +52,23 @@ export const Settings = {
         empty: { dt: 0.001, softening: 0.01, halfHeight: 1.3, speedScale: 1.0, eta: 0.02, units: "solar" },
     },
 
+    // The adaptive global step of the fixed-step pages (all but the two adaptive ones), src/stepcontrol.js:
+    // every body takes the same step, η × the shortest time scale (free-fall or fly-by) of the pairs that matter.
+    timeStep: {
+        // on at the start (the panel's "Adaptive step"); off: always the time step slider's value
+        adaptive: true,
+        // η: the step as a share of a pair's time scale
+        eta: 0.05,
+        // energy budget of pairs with a particle or debris (dust): their step may be longer than η × their time
+        // scale while a pass at that step changes the energy by at most energyAcc × G·M²/R, so dust doesn't
+        // shorten the step. Pairs of planets, stars and black holes always take η.
+        energyAcc: 1e-5,
+        // the step never falls below this share of the time step slider (the slider's value is the largest step)
+        minStep: 1e-5,
+        // the step grows at most this many times per step (after an encounter, or from dt / 1024 at the start)
+        growth: 2,
+    },
+
     gpu: {
         // which GPU to ask the browser for: high-performance, low-power or fallback (software). Browsers pick the
         // GPU themselves from this hint (Chrome on Windows ignores it); the page's GPU select lists what answers
@@ -258,6 +275,7 @@ export function pageSettings(page) {
         dt: scenario.dt,
         softening: scenario.softening,
         eta: scenario.eta,
+        adaptive: Settings.timeStep.adaptive,
         ...Settings.physics,
         ...Settings.display,
         ...Settings[page],

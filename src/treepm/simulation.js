@@ -56,9 +56,10 @@ export class TreePMSimulation {
     this.splitBuffer = device.createBuffer({ size: SPLIT_HEADER + 4 * TABLE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.splitData = new ArrayBuffer(SPLIT_HEADER + 4 * TABLE);
     this.current = 0;
-    this.time = 0;
   }
 
+  get control() { return this.bh.control; } // the step (adaptive or fixed) and the sim time
+  get time() { return this.bh.control.time; }
   get count() { return this.bh.count; }
   get posBuffers() { return this.bh.posBuffers; }
   get velBuffer() { return this.bh.velBuffer; }
@@ -67,9 +68,10 @@ export class TreePMSimulation {
   get cellSize() { return this.pm.cellSize; }
 
   // grid: PM cells per side; box: { cx, cy, size }; rsCells: minimum split scale in cells.
-  load(positions, velocities, { grid = 256, box, rsCells = 1.25, rcutFactor = 5 }) {
+  // dt: the largest step.
+  load(positions, velocities, { grid = 256, box, rsCells = 1.25, rcutFactor = 5, dt = 0.001 }) {
     const bh = this.bh;
-    bh.load(positions, velocities);
+    bh.load(positions, velocities, dt);
     let total = 0;
     for (let i = 3; i < positions.length; i += 4) total += positions[i];
     this.totalMass = total;
@@ -80,7 +82,6 @@ export class TreePMSimulation {
     this.grid = grid;
     this.rs = -1; // set by updateSplit()
     this.attachGrid();
-    this.time = 0;
   }
 
   // The grid deposits the sorted bodies the tree was built over (posB); the
@@ -92,7 +93,7 @@ export class TreePMSimulation {
     const b = bh.buffers;
     const res = {
       0: bh.paramsBuffer, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA,
-      6: bh.counterBuffer, 7: b.ranges, 8: this.splitBuffer, 9: this.pm.buffers.force,
+      6: bh.counterBuffer, 7: b.ranges, 8: this.splitBuffer, 9: this.pm.buffers.force, 10: bh.control.buffer,
     };
     this.bindGroup = this.device.createBindGroup({
       layout: this.pipeline.getBindGroupLayout(0),
@@ -148,10 +149,13 @@ export class TreePMSimulation {
 
   // timer pairs (first step of a frame): 0 tree, 1 PM deposit, 2 PM FFT + gradient, 3 short range + integrate.
   // leafSize: leaf-bucket size of the short-range walk (the page autotunes it).
-  step(encoder, { dt, G, softening, theta, substeps, leafSize = 4 }, timer) {
+  // Each step's dt is chosen on the GPU (stepcontrol.js): opts.dt is the largest; adaptive.
+  step(encoder, opts, timer) {
+    const { dt, G, softening, theta, substeps, leafSize = 4 } = opts;
     const bh = this.bh, pm = this.pm;
     this.updateSplit(softening);
     bh.writeParams({ dt, G, softening, theta, leafSize });
+    bh.control.configure(opts);
     const eps = pm.writeParams({ dt, G, softening });
     pm.encodeGreen(encoder, eps);
     encoder.clearBuffer(bh.counterBuffer);
@@ -159,6 +163,7 @@ export class TreePMSimulation {
       const tw = (k) => (s === 0 ? timer?.writes(2 * k, 2 * k + 1) : undefined);
       bh.clearTreeScratch(encoder);
       let pass = encoder.beginComputePass({ label: 'treepm tree', timestampWrites: tw(0) });
+      bh.control.begin(pass, bh.buffers.posA, bh.buffers.velA);
       bh.encodeTree(pass);
       pass.end();
       pm.encodeSolve(encoder, (k) => tw(k + 1));
@@ -166,9 +171,9 @@ export class TreePMSimulation {
       pass.setPipeline(this.pipeline);
       pass.setBindGroup(0, this.bindGroup);
       pass.dispatchWorkgroups(Math.ceil(bh.count / FORCE_WG));
+      bh.control.finish(pass);
       pass.end();
     }
-    this.time += dt * substeps;
     bh.lastSubsteps = substeps;
   }
 

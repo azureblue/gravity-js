@@ -62,7 +62,8 @@
     <button id="pause" title="Space">Pause</button>
     <button id="fit" title="F">Fit view</button>
   </div>
-  <div class="row"><label for="dt">Time step</label><input id="dt" type="range" min="0.0001" max="0.005" step="0.0001"><output></output></div>
+  <div class="row"><label for="dt" title="The largest step (with Adaptive step on, close passes take shorter ones)">Time step</label><input id="dt" type="range" min="0.0001" max="0.005" step="0.0001"><output></output></div>
+  <div class="row two"><label for="adaptive" title="Close passes of heavy bodies (two suns, a planet thrown at a star) shorten every body's step for as long as they last; the time step above is the largest step. Light bodies (dust, galaxy particles) never shorten it.">Adaptive step</label><input id="adaptive" type="checkbox"></div>
   <div class="row"><label for="substeps" title="Maximum when Auto is on">Steps/frame</label><input id="substeps" type="range" min="1" max="32" step="1"><output></output></div>
   <div class="row"><label for="budget" title="Auto: run only as many steps per frame as fit in this much GPU time. Leave headroom (~10 ms at 60 Hz) or frames get dropped.">GPU budget</label><input id="budget" type="range" min="2" max="30" step="1"><output></output></div>
   <div class="row two"><label for="auto">Auto steps</label><input id="auto" type="checkbox"></div>

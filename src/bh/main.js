@@ -10,6 +10,7 @@ import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '
 import { Toolset } from '../tools.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
+import { bindAdaptive, formatStep } from '../stepcontrol.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -115,7 +116,7 @@ async function init() {
       refreshAll();
     }
     const data = generatePreset(ui.preset, ui.count, scenarioSeed(), { heavyOnly: false });
-    sim.load(data.pos, data.vel);
+    sim.load(data.pos, data.vel, ui.dt);
     renderer.bindSimulation(sim);
     massRef = data.massRef;
     speedScale = p.speedScale;
@@ -141,6 +142,7 @@ async function init() {
     ui.count = parseInt(e.target.value, 10);
     reset({ fromPreset: false });
   });
+  bindAdaptive(ui, $('adaptive'));
   $('auto').checked = ui.autoSteps;
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
   // Traversal variants: which is fastest depends on the GPU (divergence,
@@ -246,7 +248,8 @@ async function init() {
       const pick = ui.traversal === 'auto' ? tuner.next() : { config: fixed[ui.traversal], tag: -1 };
       tag = pick.tag;
       const { traversal, leafSize } = pick.config;
-      sim.step(encoder, { dt: ui.dt, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, traversal, leafSize }, timer);
+      sim.step(encoder, { dt: ui.dt, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, traversal, leafSize }, timer);
+      sim.control.request(encoder);
       stepsSinceStats += steps;
       if (wantStats) statsRequested = sim.requestStats(encoder);
     }
@@ -266,6 +269,7 @@ async function init() {
     timer.resolve(encoder, steps, tag);
     device.queue.submit([encoder.finish()]);
     timer.collect();
+    sim.control.collect();
     if (statsRequested) {
       sim.collectStats();
       wantStats = false;
@@ -301,6 +305,7 @@ async function init() {
             `GPU busy     ${Math.min(100, (busy * fps) / 10).toFixed(0)} %\n`
           : 'GPU timing   unavailable\n') +
         `Traversal    ${ui.traversal === 'auto' ? tuner.status : fixed[ui.traversal].label}\n` +
+        `Step         ${formatStep(sim.control.dt, ui.dt, units, ui.adaptive)}\n` +
         `Sim time     ${formatTime(sim.time)}\n` +
         `Sim speed    ${simSpeed(sim.time, elapsed)}`;
       frames = 0;

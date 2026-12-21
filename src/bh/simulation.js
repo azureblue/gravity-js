@@ -1,6 +1,7 @@
 import { WG, FORCE_WG, RADIX_BITS, RADIX_PASSES, NODE_ATOMIC_STRIDE, SORT_BLOCK, WGSL_CONSTS } from './constants.js';
 import { loadWGSL, withConsts } from '../wgsl.js';
 import { grownCapacity, copyBodies, appendBodies } from '../append.js';
+import { StepControl } from '../stepcontrol.js';
 
 // Kernel name -> shaders/ file.
 const KERNELS = {
@@ -28,17 +29,20 @@ const SRC = GPUBufferUsage.COPY_SRC;
 // Exposes the same surface the Renderer needs: posBuffers, current, velBuffer, count.
 export class BarnesHutSimulation {
   static async create(device) {
-    const entries = await Promise.all(Object.entries(KERNELS).map(async ([name, file]) =>
-      [name, await loadWGSL(new URL(`./shaders/${file}`, import.meta.url))]));
-    return new BarnesHutSimulation(device, Object.fromEntries(entries));
+    const [entries, control] = await Promise.all([
+      Promise.all(Object.entries(KERNELS).map(async ([name, file]) =>
+        [name, await loadWGSL(new URL(`./shaders/${file}`, import.meta.url))])),
+      StepControl.create(device),
+    ]);
+    return new BarnesHutSimulation(device, Object.fromEntries(entries), control);
   }
 
   // code: kernel name -> WGSL source (see create()).
-  constructor(device, code) {
+  constructor(device, code, control) {
     this.device = device;
+    this.control = control; // the step (adaptive or fixed) and the sim time
     this.count = 0;
     this.current = 0;
-    this.time = 0;
 
     this.p = {};
     for (const [name, source] of Object.entries(code)) {
@@ -68,14 +72,20 @@ export class BarnesHutSimulation {
     this.interactionsPerBody = 0;
   }
 
-  load(positions, velocities) {
+  // dt: the largest step (the adaptive step starts at dt / 1024 and grows).
+  load(positions, velocities, dt = 0.001) {
     this.destroyBuffers();
     const n = positions.length / 4;
     this.setCount(n);
     this.allocate(grownCapacity(n));
     this.device.queue.writeBuffer(this.buffers.posA, 0, positions);
     this.device.queue.writeBuffer(this.buffers.velA, 0, velocities);
-    this.time = 0;
+    this.control.reset(positions, dt);
+  }
+
+  // Simulated time (read back from the GPU, a frame or so behind).
+  get time() {
+    return this.control.time;
   }
 
   setCount(n) {
@@ -95,6 +105,7 @@ export class BarnesHutSimulation {
     }
     appendBodies(this.device, { posBuffers: [this.buffers.posA], velBuffer: this.buffers.velA, count: this.count, pos, vel });
     this.setCount(this.count + k);
+    this.control.add(pos, this.count);
   }
 
   // All per-body buffers for `capacity` bodies, and their bind groups.
@@ -141,6 +152,8 @@ export class BarnesHutSimulation {
         })),
       });
     const P = this.paramsBuffer;
+    const C = this.control.buffer;
+    this.control.forget();
     const keys = [b.keysA, b.keysB];
     const vals = [b.valsA, b.valsB];
     this.bg = {
@@ -163,13 +176,13 @@ export class BarnesHutSimulation {
         0: P, 1: b.posB, 2: b.children, 3: b.parent, 4: b.flags, 5: b.nodeData, 6: b.nodes,
       }),
       force: bg(this.p.force, {
-        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer,
+        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 10: C,
       }),
       forceRopes: bg(this.p.forceRopes, {
-        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 7: b.ranges,
+        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 7: b.ranges, 10: C,
       }),
       forceGroup: bg(this.p.forceGroup, {
-        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer,
+        0: P, 1: b.posB, 2: b.velB, 3: b.nodes, 4: b.posA, 5: b.velA, 6: this.counterBuffer, 10: C,
       }),
     };
   }
@@ -217,14 +230,18 @@ export class BarnesHutSimulation {
 
   // Encodes `substeps` Barnes–Hut steps. Each step is two compute passes
   // (tree, force) so the first step's phases can be timed separately.
-  // timer pairs: 0 = tree build, 1 = force (first step only).
-  step(encoder, { dt, G, softening, theta, substeps, traversal = 'ropes', leafSize = 8 }, timer) {
+  // timer pairs: 0 = tree build (with choosing the step), 1 = force (first step only).
+  // Each step's dt is chosen on the GPU (stepcontrol.js): opts.dt is the largest; adaptive.
+  step(encoder, opts, timer) {
+    const { dt, G, softening, theta, substeps, traversal = 'ropes', leafSize = 8 } = opts;
     const n = this.count;
     this.writeParams({ dt, G, softening, theta, leafSize });
+    this.control.configure(opts);
     encoder.clearBuffer(this.counterBuffer);
     for (let s = 0; s < substeps; s++) {
       this.clearTreeScratch(encoder);
       const tree = encoder.beginComputePass({ label: 'bh tree', timestampWrites: s === 0 ? timer?.writes(0, 1) : undefined });
+      this.control.begin(tree, this.buffers.posA, this.buffers.velA);
       this.encodeTree(tree);
       tree.end();
 
@@ -235,9 +252,9 @@ export class BarnesHutSimulation {
       force.setPipeline(this.p[kind]);
       force.setBindGroup(0, this.bg[kind]);
       force.dispatchWorkgroups(Math.ceil(n / FORCE_WG));
+      this.control.finish(force);
       force.end();
     }
-    this.time += dt * substeps;
     this.lastSubsteps = substeps;
   }
 

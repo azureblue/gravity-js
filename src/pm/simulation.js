@@ -1,5 +1,6 @@
 import { loadWGSL, withConsts } from '../wgsl.js';
 import { grownCapacity, copyBodies, appendBodies, makeScratch } from '../append.js';
+import { StepControl } from '../stepcontrol.js';
 
 const WG = 256; // workgroup size of the 1D kernels (and threads per FFT line)
 
@@ -12,15 +13,19 @@ const SRC = GPUBufferUsage.COPY_SRC;
 // Exposes the Renderer interface: posBuffers, current, velBuffer, count.
 export class ParticleMeshSimulation {
   static async create(device) {
-    return new ParticleMeshSimulation(device, await loadWGSL(new URL('./shaders/pm.wgsl', import.meta.url)));
+    const [source, control] = await Promise.all([
+      loadWGSL(new URL('./shaders/pm.wgsl', import.meta.url)),
+      StepControl.create(device),
+    ]);
+    return new ParticleMeshSimulation(device, source, control);
   }
 
-  constructor(device, source) {
+  constructor(device, source, control) {
     this.device = device;
     this.source = source; // shaders/pm.wgsl; specialized per grid size
+    this.control = control; // the step (adaptive or fixed) and the sim time (own bodies only)
     this.count = 0;
     this.current = 0;
-    this.time = 0;
     this.modules = new Map();
     this.paramsBuffer = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | DST });
     this.paramsData = new ArrayBuffer(64);
@@ -44,7 +49,8 @@ export class ParticleMeshSimulation {
 
   // box: { cx, cy, size } world square covered by the grid.
   // heavy: number of leading bodies handled by direct summation instead of the grid.
-  load(positions, velocities, { G = 512, box, heavy = 0 }) {
+  // dt: the largest step (the adaptive step starts at dt / 1024 and grows).
+  load(positions, velocities, { G = 512, box, heavy = 0, dt = 0.001 }) {
     this.destroyBuffers();
     const n = positions.length / 4;
     let light = 0;
@@ -57,6 +63,12 @@ export class ParticleMeshSimulation {
     this.device.queue.writeBuffer(vel, 0, velocities);
     this.ownsBodies = true;
     this.setup({ G, box, n, pos, vel, heavy, lightMass: light, rs: 0 });
+    this.control.reset(positions, dt);
+  }
+
+  // Simulated time (read back from the GPU, a frame or so behind).
+  get time() {
+    return this.control.time;
   }
 
   // Use the grid as the long-range solver of another simulation (TreePM): deposit
@@ -94,7 +106,6 @@ export class ParticleMeshSimulation {
     this.posBuffers = [pos];
     this.velBuffer = vel;
     this.current = 0;
-    this.time = 0;
 
     this.version = (this.version ?? 0) + 1; // renderer must rebind
     this.bindGroups();
@@ -122,7 +133,7 @@ export class ParticleMeshSimulation {
       greenDeconvolve: bg('greenDeconvolve', { 7: b.green }),
       gradient: bg('gradient', { 0: P, 10: b.phi, 11: b.force }),
     };
-    if (b.vel) this.bg.integrate = bg('integrate', { 0: P, 2: b.vel, 3: b.pos, 12: b.force, 13: b.heavy });
+    if (b.vel) this.bg.integrate = bg('integrate', { 0: P, 2: b.vel, 3: b.pos, 12: b.force, 13: b.heavy, 16: this.control.buffer });
   }
 
   // Adds bodies while running (own bodies only). Heavy ones (isHeavy(mass)) stay
@@ -142,6 +153,7 @@ export class ParticleMeshSimulation {
       b.vel = nv;
       this.posBuffers = [np];
       this.velBuffer = nv;
+      this.control.forget();
       this.version++;
     }
     this.scratch ??= makeScratch(this.device);
@@ -155,6 +167,7 @@ export class ParticleMeshSimulation {
     }
     this.heavy = heavy;
     this.count += k;
+    this.control.add(pos, this.count);
     this.bindGroups();
   }
 
@@ -233,8 +246,11 @@ export class ParticleMeshSimulation {
   }
 
   // timer pairs (first step of a frame): 0 = deposit, 1 = FFT solve, 2 = forces + integrate.
-  step(encoder, { dt, G, softening, substeps }, timer) {
+  // Each step's dt is chosen on the GPU (stepcontrol.js): opts.dt is the largest; adaptive.
+  step(encoder, opts, timer) {
+    const { dt, G, softening, substeps } = opts;
     const eps = this.writeParams({ dt, G, softening });
+    this.control.configure(opts);
     this.encodeGreen(encoder, eps);
     for (let s = 0; s < substeps; s++) {
       const tw = (k) => (s === 0 ? timer?.writes(2 * k, 2 * k + 1) : undefined);
@@ -242,10 +258,11 @@ export class ParticleMeshSimulation {
       // Snapshot heavy positions: they are updated in place during integrate.
       if (this.heavy > 0) encoder.copyBufferToBuffer(this.buffers.pos, 0, this.buffers.heavy, 0, 16 * this.heavy);
       const pass = encoder.beginComputePass({ label: 'pm forces', timestampWrites: tw(2) });
+      this.control.begin(pass, this.buffers.pos, this.buffers.vel);
       this.dispatch(pass, 'integrate', Math.ceil(this.count / WG));
+      this.control.finish(pass);
       pass.end();
     }
-    this.time += dt * substeps;
   }
 
   destroyBuffers() {

@@ -32,6 +32,8 @@ struct Split {
 @group(0) @binding(4) var<storage, read_write> posOut: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> velOut: array<vec4f>;
 @group(0) @binding(6) var<storage, read_write> counter: array<atomic<u32>, 4>;
+#include "../../shaders/step.wgsl"
+@group(0) @binding(10) var<storage, read> clock: StepClock; // this step's dt and kick (src/stepcontrol.js)
 @group(0) @binding(7) var<storage, read> ranges: array<vec2u>;
 @group(0) @binding(8) var<uniform> split: Split;
 @group(0) @binding(9) var<storage, read> forceGrid: array<vec2f>; // long-range acceleration (includes G)
@@ -145,9 +147,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id)
 
     let total = acc.xy * params.G + longForce(p.xy);
     let vi = velIn[k];
-    let v = vi.xy + total * params.dt;
+    let v = vi.xy + total * clock.kick;
     velOut[k] = vec4f(v, vi.z, vi.w);
-    posOut[k] = vec4f(p.xy + v * params.dt, p.z, p.w);
+    posOut[k] = vec4f(p.xy + v * clock.dt, p.z, p.w);
   }
 
   atomicAdd(&wgCount, count);
