@@ -1,6 +1,7 @@
 # Close encounters: bodies ejected after a close pass
 
-Status: **open** (analysis done, no fix implemented yet).
+Status: **in progress**. Chosen design: hierarchical Hamiltonian splitting (below, "Chosen design");
+step 1 (reference implementation + tests) done.
 
 ## The problem
 
@@ -141,6 +142,59 @@ Start with **1 + 3**: simple, robust, and they fix the ejections in every solver
 current step so slow-downs are visible. Upgrade to **2** if encounters slowing the whole system becomes
 a nuisance. Verify with the two-suns test on every page: no ejection, energy conserved through the pass.
 
+## Chosen design: hierarchical Hamiltonian splitting
+
+The options above all single out "heavy" bodies. A general solution instead gives **every body its own time
+step, chosen from the dynamics alone**: hierarchical Hamiltonian splitting (HHS), Pelupessy, Jänes &
+Portegies Zwart 2012 ([paper](https://arxiv.org/pdf/1205.5668)), the scheme of HUAYNO and of GADGET-4's
+hierarchical gravity mode ([GADGET-4](https://arxiv.org/pdf/2010.03567),
+[assessment](https://arxiv.org/pdf/2009.06133)); [FROST](https://arxiv.org/pdf/2011.14984) is a 4th-order
+CUDA version.
+
+- Every pair gets a time step τᵢⱼ = η · min(free-fall time √(r³/G(mᵢ+mⱼ))/√2, fly-by time r/|vᵢⱼ|), each
+  explicitly time-symmetrized: divided by (1 − τ̇/2), where τ̇ is its rate of change along the relative
+  motion (shorter while approaching, longer while receding; no iteration).
+- To advance a set S by Δt: bodies whose shortest pair step within S is < Δt are *fast*, the rest *slow*.
+  Kick every interaction involving a slow body by Δt/2 (both bodies of each pair), drift the slow bodies by
+  Δt, advance the fast set by two recursive half steps (where it splits again), kick again by Δt/2. With no
+  fast bodies this is the ordinary kick-drift-kick leapfrog.
+- Momentum is exact (pairwise kicks), every level is symplectic, and the symmetrized steps keep the energy
+  error from drifting. Nothing distinguishes "heavy" bodies: two approaching suns, the Earth–Moon pair or
+  a speck of debris diving at the Sun each become a small fast subsystem only while they need it, and only
+  their mutual interactions are sub-cycled.
+
+### Step 1: reference implementation and tests (done)
+
+`src/integrator/hhs.hpp`: freestanding C++ (also compiles to WebAssembly), templated on the float type,
+direct O(n²) pair sums. `tests/hhs_tests.cpp` (`make -C tests && tests/hhs_tests`, double precision)
+compares it with the fixed-step leapfrog the pages use today:
+
+| Scenario | Fixed step (pages today) | HHS, η = 0.01 |
+|---|---|---|
+| Two suns head-on from rest (ε = 0.001) | energy 40× off, fly apart to 28 (exact ≤ 1); still wrong at a 100× smaller step | 8×10⁻⁵, separation stays ≤ 1 |
+| Two suns, one pass at q = 0.01 / 0.001 / 0.0001 AU (ε = 10⁻⁵) | energy 8× / 141× / 10⁵× off (ejected) | 1.5×10⁻⁶ / 3.4×10⁻⁵ / 2.9×10⁻⁴, 3–4× the work |
+| Debris diving at a sun, q = 0.01 / 0.001 | ejected | 8×10⁻⁶ / 5×10⁻⁵ |
+| Planet on an e = 0.9 orbit, 1000 orbits | 3×10⁻¹² at dt 0.002 | 1.9×10⁻⁶ at a 25× larger base step, half the work |
+| Solar system (Sun, planets, Pluto, Moon), 100 years | | same as fixed at the same step; 3×10⁻⁷ at a 25× larger step, Moon stable |
+| Plummer cluster, 400 stars, ε = 10⁻⁴, with binaries | wrong at dt 0.01, 0.001 and 0.0001 | 1.7×10⁻⁶, less work than the (failing) dt 0.001 |
+
+Momentum is conserved to machine precision in every case. The accuracy parameter η (`tests/sweep.cpp`):
+at 0.03 (HUAYNO's default) the e = 0.9 orbit's error slowly grows (1.3×10⁻⁴ after 10 orbits, 1.8×10⁻³
+after 10⁴) and a q = 0.001 pass ends at 10⁻³; at **0.01** the orbit's error stays flat around 2–5×10⁻⁶ over
+10⁴ orbits and the pass reaches 3×10⁻⁵, for 2× the work. η = 0.01 is the default.
+
+### Next steps
+
+2. Tree forces at the outer level (CPU Barnes–Hut): full force for slow bodies, the fast–fast part
+   subtracted and redone exactly inside the recursion; pair time steps from the tree walk.
+3. GPU: the outer level with the existing solvers; fast subsystems compacted (prefix sums), small ones
+   integrated in one workgroup relative to their center of mass (float32 precision), large ones through
+   the normal kernels.
+4. Particle-mesh and TreePM: long-range force on the outer step only.
+5. Collisions: bodies merge when they overlap (radius from mass and type), conserving mass, momentum and
+   center of mass. This also bounds how deep the recursion can go (two suns can't pass at 10⁻⁴ AU).
+6. Keep the fixed-step integrator selectable for comparison.
+
 ## Sources
 
 - [GADGET: a code for collisionless and gasdynamical cosmological simulations](https://arxiv.org/pdf/astro-ph/0003162)
@@ -157,3 +211,7 @@ a nuisance. Verify with the two-suns test on every page: no ejection, energy con
 - [Hut, Makino & McMillan 1995: Building a better leapfrog](https://ntrs.nasa.gov/citations/19950050037)
 - [A time-symmetric block time-step algorithm for N-body simulations](https://arxiv.org/pdf/astro-ph/0604371)
 - [Hernandez & Dehnen: time-reversible adaptive stepping](https://arxiv.org/pdf/2401.07113)
+- [Pelupessy, Jänes & Portegies Zwart 2012: N-body integrators with individual time steps from hierarchical splitting](https://arxiv.org/pdf/1205.5668)
+- [Jänes, Pelupessy & Portegies Zwart 2014: connected-component method](https://arxiv.org/pdf/1407.7105)
+- [FROST: a momentum-conserving CUDA hierarchical fourth-order integrator](https://arxiv.org/pdf/2011.14984)
+- [Assessing the hierarchical Hamiltonian splitting integrator for collisionless simulations](https://arxiv.org/pdf/2009.06133)
