@@ -6,6 +6,7 @@ import { Autotuner } from './autotune.js';
 import { PRESETS, generatePreset } from './presets.js';
 import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from './settings.js';
 import { Toolset } from './tools.js';
+import { requestAdapter, showAdapters } from './gpu.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -27,11 +28,12 @@ async function init() {
     fail('WebGPU is not available in this browser. Try a recent Chrome/Edge, or Firefox/Safari with WebGPU enabled.');
     return;
   }
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const adapter = await requestAdapter();
   if (!adapter) {
     fail('No WebGPU adapter found.');
     return;
   }
+  showAdapters(adapter); // fills the GPU select (async; the page goes on)
   const device = await adapter.requestDevice({
     requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
     requiredLimits: {
