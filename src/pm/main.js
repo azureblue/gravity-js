@@ -277,7 +277,7 @@ async function init() {
       statsEl.textContent =
         `FPS          ${fps.toFixed(1)}  (worst ${worstFrame.toFixed(0)} ms)\n` +
         `Dropped      ${dropped} of ${intervals.length} frames\n` +
-        `Bodies       ${sim.count.toLocaleString()}` +
+        `Bodies       ${(sim.count - sim.soft.merged).toLocaleString()}${sim.soft.merged ? ` (${sim.soft.merged.toLocaleString()} merged)` : ''}` +
         (sim.heavy ? ` (${sim.heavy} exact)` : '') +
         `\nGrid         ${sim.G}² (FFT ${sim.N}²), cell ${sim.cellSize.toFixed(4)}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +
@@ -289,8 +289,7 @@ async function init() {
             `GPU busy     ${Math.min(100, (busy * fps) / 10).toFixed(0)} %\n`
           : 'GPU timing   unavailable\n') +
         `Step         ${formatStep(sim.control.dt, ui.dt, units, ui.adaptive)}\n` +
-        (ui.collisions && sim.soft.merged ? `Merged       ${sim.soft.merged} bodies\n` : '') +
-        `Sim time     ${formatTime(sim.time)}\n` +
+                `Sim time     ${formatTime(sim.time)}\n` +
         `Sim speed    ${simSpeed(sim.time, elapsed)}`;
       frames = 0;
       stepsSinceStats = 0;

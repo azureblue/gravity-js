@@ -115,7 +115,8 @@ const CONTROLS = {
 const STATS = {
   FPS: 'Frames per second with new simulation state. On the CPU pages, the screen\'s rate is shown separately.',
   Dropped: 'Frames that took more than 1.5× the display interval (visible stutter).',
-  Bodies: 'Bodies in the simulation (and how many of them attract, in Heavy only mode).',
+  Bodies: 'Bodies in the simulation (and how many of them attract, in Heavy only mode; how many merged into others '
+    + 'on contact since the start: they keep their place in memory, massless and not drawn, and still cost a little).',
   'Steps/s': 'Simulation steps per second of real time.',
   Interactions: 'Body–body pulls computed per second (or their equivalent): the solver\'s raw speed.',
   'GPU compute': 'GPU time spent on the simulation per frame.',
@@ -148,7 +149,6 @@ const STATS = {
   'Fast bodies': 'Bodies that took finer steps, per base step.',
   Levels: 'How many times the step was halved for the fastest pair.',
   'Stack full': 'The deep-level kernel ran out of room this many times (results then less accurate).',
-  Merged: 'Bodies absorbed into another one on contact since the start.',
   'Energy drift': 'Relative change of the total energy since the start: the integrator\'s accuracy '
     + '(exact physics conserves it; adding bodies changes it).',
 };

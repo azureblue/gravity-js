@@ -375,14 +375,13 @@ async function init() {
       const pairs = sps * n * n;
       statsEl.textContent =
         (ui.paused ? `FPS          ${fps.toFixed(1)} (paused)\n` : `FPS          ${ups.toFixed(1)}  (screen ${fps.toFixed(0)})\n`) +
-        `Bodies       ${n.toLocaleString()}\n` +
+        `Bodies       ${(n - mergedCount).toLocaleString()}${mergedCount ? ` (${mergedCount.toLocaleString()} merged)` : ''}\n` +
         `Threads      ${lastThreads}\n` +
         `Steps/s      ${sps.toFixed(0)}\n` +
         `Step time    ${stepMs.toFixed(2)} ms (wall clock)\n` +
         `Interactions ${pairs >= 1e9 ? (pairs / 1e9).toFixed(2) + ' G' : (pairs / 1e6).toFixed(1) + ' M'}/s\n` +
         `Step         ${formatStep(control.dt, ui.dt, units, ui.adaptive)}\n` +
-        (ui.collisions && mergedCount ? `Merged       ${mergedCount} bodies\n` : '') +
-        `Sim time     ${formatTime(control.time)}\n` +
+                `Sim time     ${formatTime(control.time)}\n` +
         `Sim speed    ${simSpeed(control.time, elapsed)}`;
       frames = 0;
       updates = 0;
