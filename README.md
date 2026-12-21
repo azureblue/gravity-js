@@ -76,6 +76,10 @@ same pass as the per-body softening (GPU), in JavaScript (CPU pages) and in the 
   what touches looks it. Merged debris stays debris (a planetesimal keeps its collision size, far larger than
   a planet's radius) and is drawn more and more like a planet from 10× the scenario's typical mass to 1000×.
 - Particles (a galaxy's stars) never merge with each other.
+- Two scenarios are made for it: **Debris disk** (the spiral galaxy's disk as debris around a 1-Sun star) and
+  **Cold collapse of debris** (the cold collapse as debris, 1 Sun in all), both in AU, 10 AU across (at unit
+  size the debris would overlap from the start). The disk grows planetesimals inside out; the collapse
+  coagulates into a handful within years (Debris size × sets how fast).
 - Merged-away bodies stay in the buffers at first (massless, undrawn); once they make up 5% of all (at least
   1024), the state is read back and they are dropped (`src/compact.js`), keeping the order (heavy bodies stay
   first), the sim time and the step. After that they cost nothing. The stats' Bodies line counts the living,

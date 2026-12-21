@@ -12,7 +12,8 @@
  */
 export const Settings = {
     scenario: {
-        // the scenario a page starts with: galaxy, collision, protoplanetary, solar, collapse, empty (presets.js)
+        // the scenario a page starts with: galaxy, collision, protoplanetary, solar, collapse, debrisDisk, debrisCollapse,
+        // empty (presets.js)
         preset: "galaxy",
         // seed of the generated bodies: the same seed gives the same bodies (on every page, at the same count);
         // 0: a new random seed on every reset
@@ -48,6 +49,10 @@ export const Settings = {
             heavyOnly: true,
         },
         collapse: { dt: 0.001, softening: 0.02, halfHeight: 1.3, speedScale: 2.0, eta: 0.05, units: "cluster" },
+        // the galaxy and the cold collapse as debris (merging on contact), 10 AU across: dt and softening ×31.6 and
+        // ×10 of theirs (the same dynamics in AU and solar masses)
+        debrisDisk: { dt: 0.03, softening: 0.2, halfHeight: 13, speedScale: 0.95, eta: 0.05, units: "solar" },
+        debrisCollapse: { dt: 0.03, softening: 0.2, halfHeight: 13, speedScale: 0.63, eta: 0.05, units: "solar" },
         // no bodies: add them with the tools
         empty: { dt: 0.001, softening: 0.01, halfHeight: 1.3, speedScale: 1.0, eta: 0.02, units: "solar" },
     },

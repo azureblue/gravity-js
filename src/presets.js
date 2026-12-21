@@ -81,12 +81,13 @@ function circularSpeed(G, M, r, eps) {
 
 // Central heavy body + exponential disk on (approximately) circular orbits.
 function addGalaxy(b, count, rand, gauss, o) {
-  const { x = 0, y = 0, vx = 0, vy = 0, R = 1, Mdisk = 1, spin = 1, eps, dispersion = 0.06, heavyOnly = false } = o;
+  const { x = 0, y = 0, vx = 0, vy = 0, R = 1, Mdisk = 1, spin = 1, eps, dispersion = 0.06, heavyOnly = false,
+    coreType = TYPE.hole, diskType = TYPE.particle } = o;
   // In "heavy only" mode the disk doesn't attract, so its mass goes into the core
   // (keeps the same total mass / orbital speeds at the edge).
   const Mcore = heavyOnly ? o.Mcore + Mdisk : o.Mcore;
   const diskPull = heavyOnly ? 0 : Mdisk;
-  b.add(x, y, 0, Mcore, vx, vy, 0, TYPE.hole);
+  b.add(x, y, 0, Mcore, vx, vy, 0, coreType);
 
   const h = R / 3;
   const norm = 1 - (1 + R / h) * Math.exp(-R / h);
@@ -109,6 +110,7 @@ function addGalaxy(b, count, rand, gauss, o) {
       vx - s * v * spin + gauss() * dispersion * v,
       vy + c * v * spin + gauss() * dispersion * v,
       0,
+      diskType,
     );
   }
 }
@@ -145,6 +147,19 @@ function keplerToState({ a, e, L, peri }, mu) {
   const th = nu + w;
   const c = Math.cos(th), s = Math.sin(th);
   return [r * c, r * s, vr * c - vt * s, vr * s + vt * c];
+}
+
+// Positions × s, velocities / sqrt(s): the same system, s times larger (G = 1, same masses).
+const DEBRIS_SCALE = 10;
+function scaled(b, s) {
+  const pos = b.pos, vel = b.vel, k = 1 / Math.sqrt(s);
+  for (let i = 0; i < pos.length; i += 4) {
+    for (let c = 0; c < 3; c++) {
+      pos[i + c] *= s;
+      vel[i + c] *= k;
+    }
+  }
+  return { pos, vel };
 }
 
 // Each scenario's dt, softening, view, colors and η are in settings.js (Settings.scenarios).
@@ -248,6 +263,34 @@ export const PRESETS = {
         b.add(c * r, s * r, 0, m, -s * r * omega, c * r * omega, 0);
       }
       return { pos: b.zeroMomentum().pos, vel: b.vel, massRef: m, heavy: 0 };
+    },
+  },
+
+  // The galaxy and the cold collapse as debris (which merges on contact, see bodysoftening.js), in
+  // AU and solar masses, 10 times larger (velocities / sqrt(10): the same dynamics): at unit size
+  // the debris (1/n solar masses each) would overlap from the start.
+  debrisDisk: {
+    name: 'Debris disk (star + debris)',
+    generate(n, rand, gauss, { heavyOnly }) {
+      const b = new Bodies(n);
+      addGalaxy(b, n, rand, gauss, { Mcore: 1, Mdisk: 1, eps: this.softening / DEBRIS_SCALE, heavyOnly, coreType: TYPE.star, diskType: TYPE.debris });
+      return { ...scaled(b.zeroMomentum(), DEBRIS_SCALE), massRef: 1 / n, heavy: 1 };
+    },
+  },
+
+  debrisCollapse: {
+    name: 'Cold collapse of debris',
+    generate(n, rand) {
+      const b = new Bodies(n);
+      const m = 1 / n;
+      const omega = 0.35;
+      for (let k = 0; k < n; k++) {
+        const r = Math.sqrt(rand());
+        const th = rand() * 2 * Math.PI;
+        const c = Math.cos(th), s = Math.sin(th);
+        b.add(c * r, s * r, 0, m, -s * r * omega, c * r * omega, 0, TYPE.debris);
+      }
+      return { ...scaled(b.zeroMomentum(), DEBRIS_SCALE), massRef: m, heavy: 0 };
     },
   },
 
