@@ -13,7 +13,8 @@
 //   3 star        disk + glow; main-sequence radius ∝ m^0.8 (m < 1) or m^0.57;
 //                 color by temperature (∝ m^0.5): red dwarfs to blue giants
 //   4 black hole  bright accretion ring around a dark center
-// Physical radii use AU and solar masses (G = 1) and are scaled by sizeScale.
+// Physical radii come from masses in solar masses and are in AU, converted from and to the
+// scenario's units (massUnit, lengthUnit), and scaled by sizeScale.
 // Bodies smaller than a few pixels are drawn at a minimum size ∝ radius^(1/3),
 // the same rule for every type, so the on-screen order always follows the
 // physical size (the Sun > Jupiter > Earth), just compressed.
@@ -27,8 +28,8 @@ struct Camera {
   speedScale: f32,    // speed that maps to the top of the palette
   massRef: f32,       // typical particle mass
   sizeScale: f32,     // exaggeration of physical radii (1 = true scale)
-  _pad1: f32,
-  _pad2: f32,
+  massUnit: f32,      // solar masses per mass unit (the scenario's units, src/units.js)
+  lengthUnit: f32,    // AU per length unit
 };
 
 @group(0) @binding(0) var<uniform> cam: Camera;
@@ -111,6 +112,8 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
   let v4 = vel[ii];
   let kind = u32(clamp(v4.w, 0.0, 4.0) + 0.5);
   let m = max(p.w, 1e-30);
+  let mSun = m * cam.massUnit; // for the physical radii and colors
+  let toWorld = cam.sizeScale / cam.lengthUnit; // AU -> world units, exaggerated
 
   var worldR = cam.radius;        // physical (scaled) radius
   var minPx = cam.minPixels;      // smallest on-screen radius
@@ -123,22 +126,22 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
       color = vec3f(0.62, 0.55, 0.48) * (0.6 * cam.brightness);
     }
     case PLANET: {
-      let r = EARTH_RADIUS * planetRadius(m / EARTH_MASS);
-      worldR = r * cam.sizeScale;
+      let r = EARTH_RADIUS * planetRadius(mSun / EARTH_MASS);
+      worldR = r * toWorld;
       minPx = minRadiusPx(r);
-      color = planetColor(m, ii) * 1.4;
+      color = planetColor(mSun, ii) * 1.4;
     }
     case STAR: {
-      let r = SUN_RADIUS * starRadius(m);
-      worldR = r * cam.sizeScale;
+      let r = SUN_RADIUS * starRadius(mSun);
+      worldR = r * toWorld;
       minPx = minRadiusPx(r);
       extent = 3.0;
-      color = starColor(m) * 1.6; // not brighter: the tonemap would wash the temperature color out to white
+      color = starColor(mSun) * 1.6; // not brighter: the tonemap would wash the temperature color out to white
     }
     case HOLE: {
       // The event horizon is far below a pixel; draw an accretion ring instead.
-      let r = 3.0 * SUN_RADIUS * pow(m, 1.0 / 3.0);
-      worldR = r * cam.sizeScale;
+      let r = 3.0 * SUN_RADIUS * pow(mSun, 1.0 / 3.0);
+      worldR = r * toWorld;
       minPx = minRadiusPx(r);
       extent = 1.6;
       color = vec3f(1.0, 0.55, 0.22) * 2.5;

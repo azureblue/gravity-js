@@ -251,6 +251,10 @@ compute vs. render, using timestamp queries.
 - `src/settings.js`: all tunable values, with URL overrides.
 - `src/gpu.js`: the GPU select (browsers don't list GPUs: it asks with each power preference and lists the
   distinct ones that answer; `gpu.adapter` in the settings).
+- `src/units.js`: real units. The solvers use G = 1; each scenario says what 1 is: planetary systems
+  1 AU and 1 Sun (time unit 58 days), galaxies 10 kpc and 5×10¹⁰ Suns (67 Myr, 147 km/s), the cold collapse
+  10 pc and 10⁵ Suns (1.5 Myr). Times, lengths, speeds and masses are shown in them, with a scale bar;
+  the tools' masses are real (a Sun weighs a Sun in any scenario).
 - `src/nav.js`: the Simulation drop-down (switches page, keeping the scenario and the URL's settings).
 - `src/presets.js`: initial conditions (G = 1).
 - `src/timer.js`: GPU timestamp-query timing.

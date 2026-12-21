@@ -8,25 +8,22 @@ import { PRESETS, generatePreset } from '../presets.js';
 import { pageSettings, scenarioSeed, selectValue } from '../settings.js';
 import { Toolset } from '../tools.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
+import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
 
 const $ = (id) => document.getElementById(id);
 
-// Sim time in the scenario's unit, if it has one (the solar system: years).
-let timeUnit = null;
+// The scenario's units (src/units.js): times, speeds and lengths are shown in them.
+let units = UNITS.solar;
 function formatTime(t) {
-  return timeUnit ? `${(t * timeUnit.scale).toFixed(3)} ${timeUnit.name}` : t.toFixed(2);
+  return formatDuration(t, units);
 }
 
-// Simulated time per second of real time (rate: sim time units per second), in
-// the scenario's unit if it has one: years or days per second for the solar system.
+// Simulated time per second of real time.
 let lastSimTime = null;
 function simSpeed(t, ms) {
   const rate = lastSimTime === null || t < lastSimTime ? null : ((t - lastSimTime) * 1000) / ms;
   lastSimTime = t;
-  if (rate === null) return '…';
-  if (!timeUnit) return `${rate.toPrecision(3)} time units/s`;
-  const years = rate * timeUnit.scale;
-  return years >= 0.5 ? `${years.toPrecision(3)} yr/s` : `${(years * 365.25).toPrecision(3)} days/s`;
+  return rate === null ? '…' : formatRate(rate, units);
 }
 
 function fail(msg) {
@@ -103,7 +100,7 @@ async function init() {
   selectValue($('count'), ui.count);
 
   const fmt = {
-    dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2),
+    dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2),
     energyAcc: (v) => v.toExponential(0), budget: (v) => `${v} ms`,
     sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}`,
   };
@@ -161,6 +158,7 @@ async function init() {
 
   function reset({ fromPreset = true } = {}) {
     const p = PRESETS[ui.preset];
+    units = UNITS[p.units] ?? UNITS.solar; // first: the readouts below show values in them
     if (fromPreset) {
       ui.dt = p.dt;
       ui.softening = p.softening;
@@ -174,7 +172,6 @@ async function init() {
     renderer.bindSimulation(sim);
     massRef = data.massRef;
     speedScale = p.speedScale;
-    timeUnit = p.timeUnit ?? null;
     timer.ms.fill(0);
     timer.resetStepCost();
     generation++;
@@ -243,6 +240,7 @@ async function init() {
     },
     onViewChange: () => (renderer.clearNextFrame = true),
     softening: () => ui.softening,
+    units: () => units,
   });
 
   // ---------- Main loop ----------
@@ -296,6 +294,7 @@ async function init() {
       speedScale,
       massRef,
       sizeScale: ui.sizeScale,
+      units,
       trails: ui.trails,
       trailFade: ui.trailFade,
       timer,

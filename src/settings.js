@@ -34,19 +34,22 @@ export const Settings = {
             speedScale: 3.0,
             // adaptive page: η, each pair's step as a fraction of its free-fall or fly-by time
             eta: 0.05,
+            // what the numbers mean (src/units.js): galactic (10 kpc, 5e10 Suns), solar (1 AU, 1 Sun),
+            // cluster (10 pc, 1e5 Suns)
+            units: "galactic",
         },
-        collision: { dt: 0.002, softening: 0.02, halfHeight: 3.2, speedScale: 1.6, eta: 0.05 },
-        protoplanetary: { dt: 0.001, softening: 0.005, halfHeight: 2.4, speedScale: 1.7, eta: 0.02 },
+        collision: { dt: 0.002, softening: 0.02, halfHeight: 3.2, speedScale: 1.6, eta: 0.05, units: "galactic" },
+        protoplanetary: { dt: 0.001, softening: 0.005, halfHeight: 2.4, speedScale: 1.7, eta: 0.02, units: "solar" },
         // AU, solar masses: one time unit is 1/(2π) year; dt 0.002 is ~0.12 days, ~230 steps per lunar orbit;
         // softening 1e-5 AU is ~1500 km
         solar: {
-            dt: 0.002, softening: 1e-5, halfHeight: 6, speedScale: 1.2, eta: 0.01,
+            dt: 0.002, softening: 1e-5, halfHeight: 6, speedScale: 1.2, eta: 0.01, units: "solar",
             // the all-pairs page starts in "heavy only" mode: the belts barely weigh anything
             heavyOnly: true,
         },
-        collapse: { dt: 0.001, softening: 0.02, halfHeight: 1.3, speedScale: 2.0, eta: 0.05 },
+        collapse: { dt: 0.001, softening: 0.02, halfHeight: 1.3, speedScale: 2.0, eta: 0.05, units: "cluster" },
         // no bodies: add them with the tools
-        empty: { dt: 0.001, softening: 0.01, halfHeight: 1.3, speedScale: 1.0, eta: 0.02 },
+        empty: { dt: 0.001, softening: 0.01, halfHeight: 1.3, speedScale: 1.0, eta: 0.02, units: "solar" },
     },
 
     gpu: {
@@ -90,6 +93,7 @@ export const Settings = {
             like: "",
             // star, planet, hole, debris, particle: only how it is drawn
             type: "star",
+            // solar masses (whatever the scenario's units)
             mass: 0.1,
             // speed per world unit of drag
             velScale: 1,
@@ -100,6 +104,7 @@ export const Settings = {
             radius: 0.1,
             // bodies per second while dragging
             rate: 500,
+            // solar masses each
             mass: 1e-5,
             // still, stroke (thrown along the stroke), swirl (around the brush)
             mode: "stroke",
@@ -108,6 +113,7 @@ export const Settings = {
             // random velocity added to every body
             jitter: 0.02,
         },
+        // radius and masses in the scenario's units (src/units.js): a galaxy's size follows the scenario's scale
         galaxy: {
             count: 2000,
             radius: 0.4,

@@ -206,7 +206,6 @@ export const PRESETS = {
   solar: {
     name: 'Solar system',
     // Units: AU, solar masses, G = 1, so one time unit is 1/(2π) year (~58 days).
-    timeUnit: { name: 'yr', scale: 1 / (2 * Math.PI) },
     generate(n, rand, gauss) {
       const b = new Bodies(n);
       b.add(0, 0, 0, 1, 0, 0, 0, TYPE.star);

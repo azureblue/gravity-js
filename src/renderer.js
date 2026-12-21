@@ -112,7 +112,8 @@ export class Renderer {
   }
 
   // camera: { viewProj: Float32Array(16), projScale: [sx, sy] }
-  // opts: { radius, minPixels, brightness, speedScale, massRef, sizeScale, trails, trailFade, timer?, timerPair? (default 1) }
+  // opts: { radius, minPixels, brightness, speedScale, massRef, sizeScale, units?, trails, trailFade, timer?, timerPair? (default 1) }
+  // units: the scenario's units (src/units.js; default: AU and solar masses)
   render(encoder, sim, camera, opts) {
     const d = this.cameraData;
     d.set(camera.viewProj, 0);
@@ -126,6 +127,8 @@ export class Renderer {
     d[23] = opts.speedScale;
     d[24] = opts.massRef;
     d[25] = opts.sizeScale ?? 1; // exaggeration of physical radii (planets, stars, black holes)
+    d[26] = opts.units?.mass ?? 1; // solar masses per mass unit
+    d[27] = opts.units?.lengthAU ?? 1; // AU per length unit
     this.device.queue.writeBuffer(this.cameraBuffer, 0, d);
 
     const keep = opts.trails && !this.clearNextFrame;

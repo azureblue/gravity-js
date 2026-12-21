@@ -14,6 +14,7 @@
 // (vx, vy, vz, w), 4 floats per new body. An overlay canvas shows previews.
 import { makeGalaxy, TYPE } from './presets.js';
 import { Settings } from './settings.js';
+import { UNITS, formatLength, formatMass, formatMassSun, formatSpeed, roundLength } from './units.js';
 
 // Body types (drawing only; stored in vel.w).
 const TYPES = [
@@ -31,25 +32,16 @@ const TOOLS = [
   { id: 'galaxy', name: 'Galaxy', key: '4' },
 ];
 
-// Masses are in solar masses (G = 1) everywhere, so they compare directly.
-// Quick references shown under every mass slider:
+// Body and brush masses are real masses in solar masses, converted to the
+// scenario's units (src/units.js) when bodies are added: a Sun weighs a Sun in
+// a planetary system and in a galaxy alike. Quick references under those sliders:
 const MASS_REFS = [
   { sym: '☾', name: 'Moon', m: 3.6943e-8 },
   { sym: '⊕', name: 'Earth', m: 3.0035e-6 },
   { sym: '♃', name: 'Jupiter', m: 9.5479e-4 },
   { sym: '☉', name: 'Sun', m: 1 },
+  { sym: '●', name: 'Sagittarius A*, the Milky Way\'s black hole', m: 4.3e6 },
 ];
-const EARTH = 3.0035e-6, JUPITER = 9.5479e-4;
-
-// Mass in the most familiar unit: Moons for small bodies, Earths up to Saturn,
-// Jupiters up to the hydrogen-burning limit (0.08 Suns, where stars begin), then Suns.
-const MOON = 3.6943e-8;
-function describeMass(m) {
-  const units = m < 0.05 * EARTH ? ['Moon', MOON] : m < 110 * EARTH ? ['Earth', EARTH] : m < 0.08 ? ['Jupiter', JUPITER] : ['Sun', 1];
-  const v = m / units[1];
-  const text = v >= 100 ? Math.round(v).toLocaleString() : v >= 9.95 ? v.toFixed(0) : v >= 0.995 ? v.toFixed(1) : v.toPrecision(2);
-  return `≈ ${text} ${units[0]}${text === '1.0' ? '' : 's'}`;
-}
 
 // "Like ..." presets of the Body tool: type and mass together.
 const BODY_PRESETS = [
@@ -66,6 +58,8 @@ const BODY_PRESETS = [
   { name: 'Blue star (10 Suns)', type: TYPE.star, m: 10 },
   { name: 'Stellar black hole (10 Suns)', type: TYPE.hole, m: 10 },
   { name: 'Massive black hole (1000 Suns)', type: TYPE.hole, m: 1000 },
+  { name: 'Sagittarius A* (4.3 million Suns)', type: TYPE.hole, m: 4.3e6 },
+  { name: 'Quasar black hole (1 billion Suns)', type: TYPE.hole, m: 1e9 },
 ];
 
 // Parameters per tool. log: the slider moves the exponent (value = 10^slider).
@@ -76,30 +70,31 @@ const PARAMS = {
   body: [
     { id: 'like', label: 'Like', options: [['', 'Custom'], ...BODY_PRESETS.map((b, i) => [String(i), b.name])], value: '', title: 'Sets type and mass together' },
     { id: 'type', label: 'Type', options: TYPES, value: String(TYPE.star), title: 'How it is drawn: size and color follow the type and mass' },
-    { id: 'mass', label: 'Mass', log: true, mass: true, min: -9, max: 4, step: 0.05, value: -1, title: 'Solar masses (G = 1): Moon 3.7e−8, Earth 3e−6, Jupiter 9.5e−4, Sun 1' },
+    { id: 'mass', label: 'Mass', log: true, mass: true, min: -9, max: 10, step: 0.05, value: -1, title: 'Solar masses: Moon 3.7e−8, Earth 3e−6, Jupiter 9.5e−4, Sun 1, the Milky Way\'s black hole 4.3e6' },
     { id: 'velScale', label: 'Velocity ×', min: 0, max: 4, step: 0.05, value: 1, title: 'Speed per world unit of drag' },
   ],
   brush: [
     { id: 'type', label: 'Type', options: TYPES, value: String(TYPE.particle) },
-    { id: 'radius', label: 'Radius', log: true, min: -2.5, max: 0, step: 0.05, value: -1 },
+    { id: 'radius', label: 'Radius', log: true, length: true, min: -2.5, max: 0, step: 0.05, value: -1 },
     { id: 'rate', label: 'Bodies/s', log: true, min: 0.5, max: 4.3, step: 0.05, value: 2.7 },
-    { id: 'mass', label: 'Mass each', log: true, mass: true, min: -9, max: -1, step: 0.05, value: -5, title: 'Solar masses (G = 1)' },
+    { id: 'mass', label: 'Mass each', log: true, mass: true, min: -9, max: 8, step: 0.05, value: -5, title: 'Solar masses' },
     { id: 'mode', label: 'Velocity', options: [['still', 'Still'], ['stroke', 'Along stroke'], ['swirl', 'Swirl']], value: 'stroke' },
     { id: 'amount', label: 'Amount', min: 0, max: 4, step: 0.05, value: 1, title: 'Stroke: × mouse speed. Swirl: tangential speed at the brush edge.' },
     { id: 'jitter', label: 'Jitter', min: 0, max: 0.5, step: 0.01, value: 0.02, title: 'Random velocity added to every body' },
   ],
   galaxy: [
     { id: 'count', label: 'Bodies', log: true, min: 2, max: 4.5, step: 0.05, value: 3.3, int: true },
-    { id: 'radius', label: 'Radius', log: true, min: -1.5, max: 0.5, step: 0.05, value: -0.4 },
-    { id: 'coreMass', label: 'Core mass', log: true, min: -3, max: 1, step: 0.05, value: -0.4 },
-    { id: 'diskMass', label: 'Disk mass', log: true, min: -4, max: 0.5, step: 0.05, value: -1 },
+    // in the scenario's units (a galaxy's size follows the scenario's scale), shown in real ones
+    { id: 'radius', label: 'Radius', log: true, length: true, min: -1.5, max: 0.5, step: 0.05, value: -0.4 },
+    { id: 'coreMass', label: 'Core mass', log: true, simMass: true, min: -3, max: 1, step: 0.05, value: -0.4 },
+    { id: 'diskMass', label: 'Disk mass', log: true, simMass: true, min: -4, max: 0.5, step: 0.05, value: -1 },
     { id: 'spin', label: 'Spin', options: [['1', 'Counter-clockwise'], ['-1', 'Clockwise']], value: '1' },
     { id: 'velScale', label: 'Velocity ×', min: 0, max: 4, step: 0.05, value: 1 },
   ],
 };
 
 const CSS = `
-#tools { position: fixed; top: 10px; right: 10px; width: 230px; padding: 10px 12px;
+#tools { position: fixed; top: 10px; right: 10px; width: 256px; padding: 10px 12px;
   background: rgba(18, 20, 28, 0.82); border: 1px solid rgba(255,255,255,0.08);
   border-radius: 8px; backdrop-filter: blur(6px); user-select: none; color: #ddd;
   font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -108,7 +103,7 @@ const CSS = `
 #tools .toolbar button { background: #262a36; color: #eee; border: 1px solid #3a3f4e; border-radius: 4px;
   padding: 4px 0; font: inherit; cursor: pointer; }
 #tools .toolbar button.on { background: #3d5a99; border-color: #6d8fd6; }
-#tools .trow { display: grid; grid-template-columns: 74px 1fr 54px; align-items: center; gap: 6px; margin: 5px 0; }
+#tools .trow { display: grid; grid-template-columns: 70px 1fr 80px; align-items: center; gap: 6px; margin: 5px 0; }
 #tools .trow.two { grid-template-columns: 74px 1fr; }
 #tools .trow output { text-align: right; font-variant-numeric: tabular-nums; color: #aab; }
 #tools input[type=range] { width: 100%; accent-color: #8ab4ff; }
@@ -161,7 +156,9 @@ export class Toolset {
   // canvas: the WebGPU canvas; camera: Camera2D;
   // onAdd(pos, vel): add bodies; onViewChange(): the camera moved (e.g. clear trails);
   // softening(): current softening (galaxy disks are set up with it).
-  constructor({ canvas, camera, onAdd, onViewChange = () => {}, softening = () => 0.02 }) {
+  // units(): the scenario's units (src/units.js) for converting and showing values.
+  constructor({ canvas, camera, onAdd, onViewChange = () => {}, softening = () => 0.02, units = () => UNITS.solar }) {
+    this.units = units;
     this.canvas = canvas;
     this.camera = camera;
     this.onAdd = onAdd;
@@ -261,8 +258,9 @@ export class Toolset {
     const out = document.createElement('output');
     let approx = null;
     const show = () => {
-      out.textContent = fmt(this.param(tool, p.id));
-      if (approx) approx.textContent = describeMass(this.param(tool, p.id));
+      const v = this.param(tool, p.id);
+      out.textContent = p.length ? formatLength(v, this.units()) : p.simMass ? formatMass(v, this.units()) : fmt(v);
+      if (approx) approx.textContent = `≈ ${formatMassSun(v)}`;
     };
     input.addEventListener('input', () => {
       this.values[tool][p.id] = parseFloat(input.value);
@@ -399,7 +397,7 @@ export class Toolset {
   // ---------- adding bodies ----------
   addBody(start, end) {
     const k = this.param('body', 'velScale');
-    const pos = new Float32Array([start[0], start[1], 0, this.param('body', 'mass')]);
+    const pos = new Float32Array([start[0], start[1], 0, this.param('body', 'mass') / this.units().mass]);
     const vel = new Float32Array([(end[0] - start[0]) * k, (end[1] - start[1]) * k, 0, Number(this.param('body', 'type'))]);
     this.onAdd(pos, vel);
   }
@@ -438,7 +436,7 @@ export class Toolset {
     if (count <= 0) return;
     this.brushCarry -= count;
     const R = this.param('brush', 'radius');
-    const m = this.param('brush', 'mass');
+    const m = this.param('brush', 'mass') / this.units().mass;
     const mode = this.param('brush', 'mode');
     const amount = this.param('brush', 'amount');
     const jitter = this.param('brush', 'jitter');
@@ -478,11 +476,39 @@ export class Toolset {
     } catch (e) {
       console.error('brush:', e);
     }
+    // The scenario (and with it the units the rows are shown in) may have changed.
+    if (this.units() !== this.shownUnits) {
+      this.shownUnits = this.units();
+      if (!this.action) this.select(this.tool);
+    }
     try {
       this.draw();
     } catch (e) {
       console.error('tool overlay:', e);
     }
+  }
+
+  // A scale bar of a round real length, bottom right.
+  drawScale(r) {
+    const ctx = this.ctx;
+    const perPx = this.camera.worldPerPixel(r.height);
+    if (!(perPx > 0)) return;
+    const { length, label } = roundLength(140 * perPx, this.units());
+    const px = length / perPx;
+    const x1 = r.width - 24, x0 = x1 - px, y = r.height - 22;
+    ctx.strokeStyle = 'rgba(200, 210, 230, 0.75)';
+    ctx.fillStyle = 'rgba(200, 210, 230, 0.85)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x0, y - 5);
+    ctx.lineTo(x0, y);
+    ctx.lineTo(x1, y);
+    ctx.lineTo(x1, y - 5);
+    ctx.stroke();
+    ctx.font = '12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, (x0 + x1) / 2, y - 7);
+    ctx.textAlign = 'start';
   }
 
   draw() {
@@ -495,8 +521,9 @@ export class Toolset {
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    if (this.tool === 'navigate') return;
     const r = this.canvas.getBoundingClientRect();
+    if (!this.panel.classList.contains('hidden')) this.drawScale(r);
+    if (this.tool === 'navigate') return;
     const toScreen = (p) => this.camera.worldToScreen(p[0], p[1], r.width, r.height);
     const pxPerWorld = 1 / this.camera.worldPerPixel(r.height);
     ctx.lineWidth = 1.5;
@@ -536,7 +563,7 @@ export class Toolset {
         ctx.stroke();
         const k = this.param(a.kind, 'velScale');
         const speed = Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]) * k;
-        ctx.fillText(`v = ${speed.toFixed(2)}`, tip[0] + 8, tip[1] - 8);
+        ctx.fillText(`v = ${formatSpeed(speed, this.units())}`, tip[0] + 8, tip[1] - 8);
       }
     }
   }
