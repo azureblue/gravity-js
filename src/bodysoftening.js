@@ -70,7 +70,7 @@ export class BodySoftening {
   // ui: softening, bodySoftening (k), collisions (merge on contact: real bodies, and debris and
   // particles, see body_softening.wgsl), debrisSize, G; units; count, sources; hs: > 0 when the
   // solver uses the cubic spline with this support (TreePM).
-  configure({ softening, bodySoftening, collisions, debrisSize = 100, G, units, count, sources = count, hs = 0 }) {
+  configure({ softening, bodySoftening, collisions, debrisSize = 50, G, units, count, sources = count, hs = 0 }) {
     this.active = (bodySoftening > 0 || !!collisions) && count > 0;
     this.merging = !!collisions;
     if (!this.active) return;
@@ -182,7 +182,7 @@ export function radiusOf(pos, vel, i, units) {
 // velocity factor). Returns the number of bodies merged away.
 // debris: also check particles and debris this step (the CPU pages do it every few steps: at
 // 65K bodies the grid search costs about as much as a step).
-export function correctCpu(pos, vel, n, { softening, bodySoftening: k, collisions, debrisSize = 100, G, units, dt, kick, debris = true }) {
+export function correctCpu(pos, vel, n, { softening, bodySoftening: k, collisions, debrisSize = 50, G, units, dt, kick, debris = true }) {
   if (!(k > 0) && !collisions) return 0;
   const eps2 = Math.max(softening * softening, 1e-12);
   const real = [];
