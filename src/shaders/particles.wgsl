@@ -4,7 +4,7 @@
 // as offsetting the view-space position by r, i.e. a billboard.
 //
 // Body layout (all pages): pos[i] = (x, y, z, mass), vel[i] = (vx, vy, vz, type).
-// The type only affects drawing:
+// The type only affects drawing (and -1: merged into another body, not drawn):
 //   0 particle    dot colored by speed (heavy ones drawn as a glow)
 //   1 debris      small dim speck
 //   2 planet      disk; radius from a piecewise fit through the solar system's
@@ -142,6 +142,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
   var clip = cam.viewProj * vec4f(p.xyz, 1.0);
   let r = max(worldR * cam.projScale, (minPx * 2.0 / cam.viewport) * clip.w);
   clip = vec4f(clip.xy + corner * r * extent, clip.zw);
+  if (v4.w < -0.5) { clip = vec4f(0.0, 0.0, -1.0, 1.0); } // merged into another body: not drawn
 
   var out: VSOut;
   out.clip = clip;

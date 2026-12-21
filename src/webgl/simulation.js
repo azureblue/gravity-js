@@ -34,7 +34,31 @@ uniform int realCount;
 uniform int realIndex[${REAL_MAX}];
 uniform float realRadius[${REAL_MAX}];
 uniform float bodySoft;
+uniform int collisions; // 1: real bodies that touch merge (src/shaders/body_softening.wgsl has the rules)
 layout(location = 0) out vec4 posOut;
+
+vec4 realPos(int k) { int j = realIndex[k]; return texelFetch(posTex, ivec2(j % ${W}, j / ${W}), 0); }
+vec4 realVel(int k) { int j = realIndex[k]; return texelFetch(velTex, ivec2(j % ${W}, j / ${W}), 0); }
+bool heavierK(int a, int b) {
+  float ma = realPos(a).w, mb = realPos(b).w;
+  return ma > mb || (ma == mb && realIndex[a] < realIndex[b]);
+}
+// The list slot of the body that absorbs list slot t (the heaviest heavier real body it touches), -1 none.
+int absorberOf(int t) {
+  vec4 pt = realPos(t);
+  if (pt.w <= 0.0) return -1;
+  int best = -1;
+  for (int j = 0; j < realCount; j++) {
+    if (j == t || !heavierK(j, t)) continue;
+    vec4 pj = realPos(j);
+    if (pj.w <= 0.0) continue;
+    vec3 d = pj.xyz - pt.xyz;
+    float reach = realRadius[t] + realRadius[j];
+    if (dot(d, d) >= reach * reach) continue;
+    if (best < 0 || heavierK(j, best)) best = j;
+  }
+  return best;
+}
 layout(location = 1) out vec4 velOut;
 void main() {
   ivec2 me = ivec2(gl_FragCoord.xy);
@@ -72,6 +96,41 @@ void main() {
       float r2 = dot(d, d);
       float a = inversesqrt(r2 + e2), b = inversesqrt(r2 + eps2);
       acc += d * (q.w * (a * a * a - b * b * b));
+    }
+  }
+  if (collisions == 1 && v.w >= 1.5 && realCount > 1) {
+    // merging, from the state at the start of the step
+    int self = me.y * ${W} + me.x, mine = -1;
+    for (int k = 0; k < realCount; k++) if (realIndex[k] == self) mine = k;
+    if (mine >= 0) {
+      int a = absorberOf(mine);
+      if (a >= 0) {
+        if (absorberOf(a) < 0) { // absorbed (else: its absorber is being absorbed itself; next step)
+          posOut = vec4(p.xyz, 0.0);
+          velOut = vec4(0.0, 0.0, 0.0, -1.0);
+          return;
+        }
+      } else {
+        float m = p.w, heaviest = p.w;
+        vec3 mx = p.xyz * m, mv = v.xyz * m;
+        float kind = floor(v.w + 0.5);
+        for (int k = 0; k < realCount; k++) {
+          if (k == mine || absorberOf(k) != mine) continue;
+          vec4 q = realPos(k), qv = realVel(k);
+          // its pull (summed above, with the pair's softening) is now internal: take it out
+          vec3 d = q.xyz - p.xyz;
+          float e = bodySoft * max(realRadius[mine], realRadius[k]);
+          float b = inversesqrt(dot(d, d) + max(eps2, e * e));
+          acc -= d * (q.w * b * b * b);
+          m += q.w;
+          mx += q.xyz * q.w;
+          mv += qv.xyz * q.w;
+          float ko = floor(qv.w + 0.5);
+          if (ko > kind && q.w * 2.0 >= heaviest) kind = ko;
+        }
+        p = vec4(mx / m, m);
+        v = vec4(mv / m, kind);
+      }
     }
   }
   v.xyz += acc * kick;
@@ -224,7 +283,7 @@ export class WebGLSimulation {
     return this.states[this.current];
   }
 
-  step({ dt, G, softening, substeps, bodySoftening = 0 }) {
+  step({ dt, G, softening, substeps, bodySoftening = 0, collisions = false }) {
     const gl = this.gl;
     if (this.count === 0) {
       this.time += dt * substeps;
@@ -241,6 +300,7 @@ export class WebGLSimulation {
     gl.uniform1f(u.kick, G * dt);
     gl.uniform1f(u.dt, dt);
     gl.uniform1f(u.bodySoft, bodySoftening);
+    gl.uniform1i(u.collisions, collisions ? 1 : 0);
     gl.uniform1i(u.realCount, this.real.length);
     if (this.real.length) {
       gl.uniform1iv(u['realIndex[0]'], this.real.map((r) => r[0]));

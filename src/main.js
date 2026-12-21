@@ -8,7 +8,7 @@ import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '
 import { Toolset } from './tools.js';
 import { requestAdapter, showAdapters } from './gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from './units.js';
-import { bindAdaptive, formatStep } from './stepcontrol.js';
+import { bindAdaptive, bindCheckbox, formatStep } from './stepcontrol.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -181,6 +181,7 @@ async function init() {
     timer.resetStepCost();
   });
   bindAdaptive(ui, $('adaptive'));
+  bindCheckbox(ui, 'collisions', $('collisions'));
   $('auto').checked = ui.autoSteps;
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
   if (!timer.enabled) {
@@ -283,10 +284,11 @@ async function init() {
     if (steps > 0) {
       sim.step(
         encoder,
-        { dt: ui.dt, eta: ui.eta, adaptive: ui.adaptive, bodySoftening: ui.bodySoftening, units, G: ui.G, softening: ui.softening, substeps: steps, heavyOnly: ui.heavyOnly },
+        { dt: ui.dt, eta: ui.eta, adaptive: ui.adaptive, bodySoftening: ui.bodySoftening, collisions: ui.collisions, units, G: ui.G, softening: ui.softening, substeps: steps, heavyOnly: ui.heavyOnly },
         timer.writes(0, 1),
       );
       sim.control.request(encoder);
+      sim.soft.request(encoder);
       stepsSinceStats += steps;
     }
     renderer.render(encoder, sim, camera, {
@@ -306,6 +308,7 @@ async function init() {
     device.queue.submit([encoder.finish()]);
     timer.collect();
     sim.control.collect();
+    sim.soft.collect();
 
     frames++;
     const interval = now - lastFrame;
@@ -337,6 +340,7 @@ async function init() {
           : 'GPU timing   unavailable\n') +
         `Kernel       ${kernelChoice === 'auto' ? tuner.status : kernels[+kernelChoice].label}\n` +
         `Step         ${formatStep(sim.control.dt, ui.dt, units, ui.adaptive)}\n` +
+        (ui.collisions && sim.soft.merged ? `Merged       ${sim.soft.merged} bodies\n` : '') +
         `Sim time     ${formatTime(sim.time)}\n` +
         `Sim speed    ${simSpeed(sim.time, elapsed)}`;
       frames = 0;

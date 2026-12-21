@@ -166,6 +166,8 @@ function init() {
     ui.count = parseInt(e.target.value, 10);
     reset({ fromPreset: false });
   });
+  $('collisions').checked = ui.collisions;
+  $('collisions').addEventListener('change', (e) => (ui.collisions = e.target.checked));
   $('auto').checked = ui.autoSteps;
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
   $('reset').addEventListener('click', () => reset({ fromPreset: false }));
@@ -253,7 +255,7 @@ function init() {
     const steps = ui.paused ? 0 : stepsThisFrame(interval);
     if (steps > 0) {
       const q = timer.begin();
-      sim.step({ dt: ui.dt, G: ui.G, softening: ui.softening, substeps: steps, bodySoftening: ui.bodySoftening });
+      sim.step({ dt: ui.dt, G: ui.G, softening: ui.softening, substeps: steps, bodySoftening: ui.bodySoftening, collisions: ui.collisions });
       timer.end(q, steps);
       stepsSinceStats += steps;
     }

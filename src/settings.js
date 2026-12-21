@@ -81,6 +81,9 @@ export const Settings = {
         // pairs of planets, stars and black holes are softened by the larger body's radius times this (the
         // "Body softening ×" slider; never less than the page's softening, which all other pairs use); 0: off
         bodySoftening: 1,
+        // planets, stars and black holes that touch (closer than the sum of their radii) merge into one body
+        // (mass, momentum and center of mass kept); particles and debris never merge
+        collisions: true,
     },
 
     display: {

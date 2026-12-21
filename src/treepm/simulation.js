@@ -59,6 +59,7 @@ export class TreePMSimulation {
   }
 
   get control() { return this.bh.control; } // the step (adaptive or fixed) and the sim time
+  get soft() { return this.bh.soft; } // per-body softening and merging
   get time() { return this.bh.control.time; }
   get count() { return this.bh.count; }
   get posBuffers() { return this.bh.posBuffers; }

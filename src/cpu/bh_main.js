@@ -16,7 +16,7 @@ import { SharedEngine } from './bh_shared.js';
 import { Autotuner } from '../autotune.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
-import { CpuStepControl, bindAdaptive, formatStep } from '../stepcontrol.js';
+import { CpuStepControl, bindAdaptive, bindCheckbox, formatStep } from '../stepcontrol.js';
 import { correctCpu } from '../bodysoftening.js';
 
 const $ = (id) => document.getElementById(id);
@@ -132,6 +132,7 @@ async function init() {
   let inFlight = false;
   let dirty = false;
   const control = new CpuStepControl(); // the step (adaptive or fixed) and the sim time
+  let mergedCount = 0; // bodies merged away (on contact) since the reset
   let stepsThisFrame = 0;
   let stepsSinceStats = 0;
   let stepMs = 0;
@@ -256,6 +257,7 @@ async function init() {
     massRef = data.massRef;
     speedScale = p.speedScale;
     control.reset(pos, ui.dt);
+    mergedCount = 0;
 
     view.count = n;
     gpuCapacity = 0; // fresh buffers (and trails) for a new system
@@ -291,7 +293,7 @@ async function init() {
       shared.step({ theta: ui.theta, eps2: Math.max(ui.softening ** 2, 1e-12), leaf: config.leaf, group: config.group, kick: ui.G * kick, dt })
         .then(async (r) => {
           if (gen !== generation) return;
-          correctCpu(shared.posView(), shared.velView(), stepN, { ...ui, units, dt, kick }); // pairs of real bodies
+          mergedCount += correctCpu(shared.posView(), shared.velView(), stepN, { ...ui, units, dt, kick }); // pairs of real bodies
           tuner.record(tag, r.buildMs + r.forceMs);
           finishStep(t0, r.buildMs, r.forceMs, r.interactions / stepN, r.threads);
           if (pending.length) await applyPending();
@@ -321,7 +323,7 @@ async function init() {
         b = Math.max(b, r.buildMs);
         f = Math.max(f, r.forceMs);
       }
-      correctCpu(pos, vel, stepN, { ...ui, units, dt, kick: kickDt }); // pairs of real bodies: their radii
+      mergedCount += correctCpu(pos, vel, stepN, { ...ui, units, dt, kick: kickDt }); // pairs of real bodies: their radii
       tuner.record(tag, b + f);
       finishStep(t0, b, f, inter / stepN, work.length);
       inFlight = false;
@@ -383,6 +385,7 @@ async function init() {
   $('fit').addEventListener('click', () => camera.set(PRESETS[ui.preset].view));
   $('trails').addEventListener('change', (e) => setTrails(e.target.checked));
   bindAdaptive(ui, $('adaptive'));
+  bindCheckbox(ui, 'collisions', $('collisions'));
 
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -475,6 +478,7 @@ async function init() {
         `Per body     ${interactionsPerBody.toFixed(0)} interactions\n` +
         `Variant      ${tuner.status}\n` +
         `Step         ${formatStep(control.dt, ui.dt, units, ui.adaptive)}\n` +
+        (ui.collisions && mergedCount ? `Merged       ${mergedCount} bodies\n` : '') +
         `Sim time     ${formatTime(control.time)}\n` +
         `Sim speed    ${simSpeed(control.time, elapsed)}`;
       frames = 0;

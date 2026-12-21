@@ -10,7 +10,7 @@ import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '
 import { Toolset } from '../tools.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
-import { bindAdaptive, formatStep } from '../stepcontrol.js';
+import { bindAdaptive, bindCheckbox, formatStep } from '../stepcontrol.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -143,6 +143,7 @@ async function init() {
     reset({ fromPreset: false });
   });
   bindAdaptive(ui, $('adaptive'));
+  bindCheckbox(ui, 'collisions', $('collisions'));
   $('auto').checked = ui.autoSteps;
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
   // Traversal variants: which is fastest depends on the GPU (divergence,
@@ -248,8 +249,9 @@ async function init() {
       const pick = ui.traversal === 'auto' ? tuner.next() : { config: fixed[ui.traversal], tag: -1 };
       tag = pick.tag;
       const { traversal, leafSize } = pick.config;
-      sim.step(encoder, { dt: ui.dt, bodySoftening: ui.bodySoftening, units, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, traversal, leafSize }, timer);
+      sim.step(encoder, { dt: ui.dt, bodySoftening: ui.bodySoftening, collisions: ui.collisions, units, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, traversal, leafSize }, timer);
       sim.control.request(encoder);
+      sim.soft.request(encoder);
       stepsSinceStats += steps;
       if (wantStats) statsRequested = sim.requestStats(encoder);
     }
@@ -270,6 +272,7 @@ async function init() {
     device.queue.submit([encoder.finish()]);
     timer.collect();
     sim.control.collect();
+    sim.soft.collect();
     if (statsRequested) {
       sim.collectStats();
       wantStats = false;
@@ -306,6 +309,7 @@ async function init() {
           : 'GPU timing   unavailable\n') +
         `Traversal    ${ui.traversal === 'auto' ? tuner.status : fixed[ui.traversal].label}\n` +
         `Step         ${formatStep(sim.control.dt, ui.dt, units, ui.adaptive)}\n` +
+        (ui.collisions && sim.soft.merged ? `Merged       ${sim.soft.merged} bodies\n` : '') +
         `Sim time     ${formatTime(sim.time)}\n` +
         `Sim speed    ${simSpeed(sim.time, elapsed)}`;
       frames = 0;

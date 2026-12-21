@@ -67,6 +67,7 @@ export class ParticleMeshSimulation {
     this.ownsBodies = true;
     this.setup({ G, box, n, pos, vel, heavy, lightMass: light, rs: 0 });
     this.control.reset(positions, dt);
+    this.soft.reset();
   }
 
   // Simulated time (read back from the GPU, a frame or so behind).

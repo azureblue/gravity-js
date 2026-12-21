@@ -54,6 +54,10 @@ const CONTROLS = {
     + 'larger body\'s radius times this (never less than Softening). Gravity really weakens inside a body, so two suns '
     + 'passing through each other pull like overlapping spheres instead of point masses, and close passes don\'t slow '
     + 'the simulation below what the bodies\' sizes allow. Other pairs (particles, debris) use Softening. 0: off.',
+  collisions: 'Planets, stars and black holes that touch (closer than the sum of their radii, as drawn at Size ×1) '
+    + 'merge into one body: masses add, momentum and the center of mass are kept. The type is the heavier one\'s, or '
+    + 'the higher type if their masses are within 2× (a planet hitting a star stays a star; anything hitting a black hole '
+    + 'becomes one). Particles and debris never merge (they stand for clouds of stars or dust).',
   G: 'The strength of gravity. The scenarios are made for 1; more makes everything orbit faster (and fall together).',
   brightness: 'How bright each body is drawn.',
   size: 'How large bodies are drawn, in pixels (at least).',
@@ -134,6 +138,7 @@ const STATS = {
   'Fast bodies': 'Bodies that took finer steps, per base step.',
   Levels: 'How many times the step was halved for the fastest pair.',
   'Stack full': 'The deep-level kernel ran out of room this many times (results then less accurate).',
+  Merged: 'Bodies absorbed into another one on contact since the start.',
   'Energy drift': 'Relative change of the total energy since the start: the integrator\'s accuracy '
     + '(exact physics conserves it; adding bodies changes it).',
 };

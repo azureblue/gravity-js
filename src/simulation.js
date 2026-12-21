@@ -84,6 +84,7 @@ export class Simulation {
     this.device.queue.writeBuffer(this.posBuffers[0], 0, positions);
     this.device.queue.writeBuffer(this.velBuffer, 0, velocities);
     this.control.reset(positions, dt);
+    this.soft.reset();
   }
 
   // Simulated time (read back from the GPU, a frame or so behind).

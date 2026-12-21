@@ -23,6 +23,12 @@ still open. Background on the adaptive integrator: [close-encounters.md](close-e
 
 ## 1. Collisions: bodies merge when they touch
 
+**Done on the solver pages** (all pairs, Barnes–Hut, particle-mesh, TreePM, CPU, WebGL2): see the README,
+"Merging on contact", and `src/shaders/body_softening.wgsl`. Real pairs there are also softened by their
+radii. What follows is the design for the adaptive (hierarchical) pages, still open.
+
+### On the adaptive pages
+
 **Why.**
 - Point masses can pass arbitrarily close. Two suns passing at 10⁻⁴ AU (100 times closer than their
   radii allow) take the recursion 28 levels deep, and the result is not physical either.

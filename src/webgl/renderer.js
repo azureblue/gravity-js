@@ -94,6 +94,7 @@ void main() {
   vec4 clip = viewProj * vec4(p.xyz, 1.0);
   vec2 r = max(worldR * projScale, (minPx * 2.0 / viewport) * clip.w);
   gl_Position = vec4(clip.xy + corner * r * extent, clip.zw);
+  if (v4.w < -0.5) gl_Position = vec4(0.0, 0.0, 2.0, 1.0); // merged into another body: not drawn
   uv = corner * extent;
 }`;
 

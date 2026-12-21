@@ -10,7 +10,7 @@ import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '
 import { Toolset } from '../tools.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
-import { bindAdaptive, formatStep } from '../stepcontrol.js';
+import { bindAdaptive, bindCheckbox, formatStep } from '../stepcontrol.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -146,6 +146,7 @@ async function init() {
     reset({ fromPreset: false });
   });
   bindAdaptive(ui, $('adaptive'));
+  bindCheckbox(ui, 'collisions', $('collisions'));
   $('auto').checked = ui.autoSteps;
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
   // Leaf-bucket size of the short-range walk: the fastest depends on the GPU,
@@ -244,8 +245,9 @@ async function init() {
     if (steps > 0) {
       const pick = tuner.next();
       tag = pick.tag;
-      sim.step(encoder, { dt: ui.dt, bodySoftening: ui.bodySoftening, units, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, leafSize: pick.config.leafSize }, timer);
+      sim.step(encoder, { dt: ui.dt, bodySoftening: ui.bodySoftening, collisions: ui.collisions, units, adaptive: ui.adaptive, G: ui.G, softening: ui.softening, theta: ui.theta, substeps: steps, leafSize: pick.config.leafSize }, timer);
       sim.control.request(encoder);
+      sim.soft.request(encoder);
       stepsSinceStats += steps;
       if (wantStats) statsRequested = sim.requestStats(encoder);
     }
@@ -266,6 +268,7 @@ async function init() {
     device.queue.submit([encoder.finish()]);
     timer.collect();
     sim.control.collect();
+    sim.soft.collect();
     if (statsRequested) {
       sim.collectStats();
       wantStats = false;
@@ -305,6 +308,7 @@ async function init() {
           : 'GPU timing   unavailable\n') +
         `Short walk   ${tuner.status}\n` +
         `Step         ${formatStep(sim.control.dt, ui.dt, units, ui.adaptive)}\n` +
+        (ui.collisions && sim.soft.merged ? `Merged       ${sim.soft.merged} bodies\n` : '') +
         `Sim time     ${formatTime(sim.time)}\n` +
         `Sim speed    ${simSpeed(sim.time, elapsed)}`;
       frames = 0;

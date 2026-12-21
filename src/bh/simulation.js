@@ -84,6 +84,7 @@ export class BarnesHutSimulation {
     this.device.queue.writeBuffer(this.buffers.posA, 0, positions);
     this.device.queue.writeBuffer(this.buffers.velA, 0, velocities);
     this.control.reset(positions, dt);
+    this.soft.reset();
   }
 
   // Simulated time (read back from the GPU, a frame or so behind).

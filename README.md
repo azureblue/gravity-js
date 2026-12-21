@@ -56,6 +56,15 @@ each step corrects the few real-real pairs (both bodies of a pair, so momentum i
 kernels are unchanged. The radii are the ones the renderer draws (`src/shaders/bodies.wgsl`, twin
 `src/bodies.js`). Not on the adaptive (hierarchical) pages yet.
 
+**Merging on contact** ("Merge on contact", `physics.collisions`): planets, stars and black holes closer
+than the sum of their radii merge into one body. Masses add, momentum and the center of mass are kept; the
+type is the heavier one's, or the higher type if the masses are within 2× (a planet hitting a star stays a
+star; anything hitting a black hole becomes one). The absorbed body is left massless and undrawn (type -1)
+rather than removed, so buffers and indices stay as they are. Each body joins the heaviest heavier body it
+touches; one whose absorber is itself being absorbed waits a step, so pile-ups lose no mass. It runs in the
+same pass as the per-body softening (GPU), in JavaScript (CPU pages) and in the step shader (WebGL2).
+Particles and debris never merge.
+
 The adaptive (hierarchical) pages remain the accurate option: there only the bodies in the pass take short
 steps, and energy is conserved far better over long runs. Settings: `timeStep` in `src/settings.js`.
 

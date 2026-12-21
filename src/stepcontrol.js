@@ -375,6 +375,12 @@ export function formatStep(dt, dtMax, units, adaptive) {
   return share >= 0.999 ? `${text} (max)` : `${text} (${share >= 0.01 ? (100 * share).toFixed(0) : (100 * share).toPrecision(1)}% of max)`;
 }
 
+// A panel checkbox bound to ui[key].
+export function bindCheckbox(ui, key, input) {
+  input.checked = !!ui[key];
+  input.addEventListener('change', () => (ui[key] = input.checked));
+}
+
 // The panel's "Adaptive step" checkbox (id adaptive) bound to ui.adaptive.
 export function bindAdaptive(ui, input) {
   input.checked = ui.adaptive;
