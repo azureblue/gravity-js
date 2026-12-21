@@ -21,7 +21,7 @@ struct Params {
     Real theta = 0.5;   // tree opening angle
     uint leafSize = 8;  // tree leaf bucket
     uint treeMin = 1024; // sets of at least this many bodies use a tree, smaller ones direct sums
-    uint groupSize = 1;  // tree walk: bodies sharing one walk (1: one walk per body; grouping pays off with SIMD evaluation)
+    uint groupSize = 32; // tree walk: bodies sharing one walk (1: the per-body reference walk)
 };
 
 struct Stats {
@@ -70,6 +70,37 @@ static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real d
     }
     if (dtau > 1) dtau = 1;
     if (dtau < -1) dtau = -1;
+    return tau / (1 - dtau / 2);
+}
+
+// The same as pairStepRaw, written with selects instead of branches so that
+// loops over it vectorize. Callers mask out zero-distance pairs (self).
+template <typename Real>
+static inline Real pairStepBranchless(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum) {
+    const Real big = Real(1e300);
+    const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
+    const Real r = sqrt_(r2);
+    const Real mu = p.G * msum;
+    const bool massive = mu > 0;
+    const Real muSafe = massive ? mu : 1;
+    const Real vdotr2 = (dvx * dx + dvy * dy + dvz * dz) / r2;
+    const Real dv2 = dvx * dvx + dvy * dvy + dvz * dvz;
+    const bool moving = dv2 > 0;
+    const Real dv2Safe = moving ? dv2 : 1;
+    // free fall
+    const Real tff = massive ? p.eta * sqrt_(r2 * r / muSafe) * Real(0.7071067811865476) : big;
+    const Real dff = massive ? Real(1.5) * vdotr2 * tff : 0;
+    // fly-by, relaxed for weak fly-bys
+    Real fb = p.eta * r / sqrt_(dv2Safe);
+    const Real xe = (massive ? r * dv2 / muSafe : big) * p.eta;
+    fb = xe > 1 ? fb * sqrt_(xe) : fb;
+    const Real dfb = fb * vdotr2 * (1 + (massive ? mu / (dv2Safe * r) : 0));
+    // only the shorter time is symmetrized
+    const bool useFb = moving && fb < tff;
+    const Real tau = useFb ? fb : tff;
+    Real dtau = useFb ? dfb : (massive ? dff : 0);
+    dtau = dtau > 1 ? 1 : dtau;
+    dtau = dtau < -1 ? -1 : dtau;
     return tau / (1 - dtau / 2);
 }
 

@@ -47,10 +47,11 @@ private:
     Arena& a;
 
     // Accelerations of the members of `set` from the other members, and each
-    // member's shortest pair step, in set order.
-    void compute(const uint* set, uint n, Real* ax, Real* ay, Real* az, Real* tau) {
+    // member's shortest pair step, in set order. Steps are only needed below
+    // tauNeed (the level's dt; 0: not at all); larger ones may be approximate.
+    void compute(const uint* set, uint n, Real* ax, Real* ay, Real* az, Real* tau, Real tauNeed) {
         if (n >= p.treeMin) {
-            stats.interactions += Tree<Real>::compute(b, p, set, n, p.theta, p.leafSize, a, ax, ay, az, tau, p.groupSize);
+            stats.interactions += Tree<Real>::compute(b, p, set, n, p.theta, p.leafSize, a, ax, ay, az, tau, tauNeed);
             return;
         }
         for (uint k = 0; k < n; k++) { ax[k] = ay[k] = az[k] = 0; tau[k] = Real(1e300); }
@@ -101,7 +102,7 @@ private:
         unsigned char* isFast = a.alloc<unsigned char>(n);
         Real *fx = a.alloc<Real>(n), *fy = a.alloc<Real>(n), *fz = a.alloc<Real>(n), *ftau = a.alloc<Real>(n);
 
-        compute(set, n, ax, ay, az, tau);
+        compute(set, n, ax, ay, az, tau, dt);
         for (uint s = 0; s < steps; s++) {
             // Split by the steps at the start of this step.
             uint nf = 0;
@@ -111,7 +112,7 @@ private:
                 if (isFast[k]) { fast[nf] = set[k]; fpos[nf] = k; nf++; }
             }
             stats.fastBodies += nf;
-            if (nf > 0) compute(fast, nf, fx, fy, fz, ftau);
+            if (nf > 0) compute(fast, nf, fx, fy, fz, ftau, 0);
             kick(set, n, ax, ay, az, fast, fpos, nf, fx, fy, fz, dt / 2);
             for (uint k = 0; k < n; k++) {
                 if (isFast[k]) continue;
@@ -119,8 +120,8 @@ private:
                 b.x[i] += b.vx[i] * dt; b.y[i] += b.vy[i] * dt; b.z[i] += b.vz[i] * dt;
             }
             if (nf > 0) evolve(fast, nf, dt / 2, 2, depth + 1);
-            compute(set, n, ax, ay, az, tau); // reused by the next step
-            if (nf > 0) compute(fast, nf, fx, fy, fz, ftau);
+            compute(set, n, ax, ay, az, tau, dt); // reused by the next step
+            if (nf > 0) compute(fast, nf, fx, fy, fz, ftau, 0);
             kick(set, n, ax, ay, az, fast, fpos, nf, fx, fy, fz, dt / 2);
         }
         a.release(mark);
@@ -136,7 +137,7 @@ void leapfrog(Bodies<Real>& b, const Params<Real>& p, Real dt, uint steps, Arena
     Real *ax = a.alloc<Real>(b.n), *ay = a.alloc<Real>(b.n), *az = a.alloc<Real>(b.n), *tau = a.alloc<Real>(b.n);
     for (uint i = 0; i < b.n; i++) all[i] = i;
     auto forces = [&] {
-        if (tree) { stats.interactions += Tree<Real>::compute(b, p, all, b.n, p.theta, p.leafSize, a, ax, ay, az, tau, p.groupSize); return; }
+        if (tree) { stats.interactions += Tree<Real>::compute(b, p, all, b.n, p.theta, p.leafSize, a, ax, ay, az, tau, 0); return; }
         for (uint i = 0; i < b.n; i++) ax[i] = ay[i] = az[i] = 0;
         for (uint i = 0; i < b.n; i++)
             for (uint j = i + 1; j < b.n; j++) {

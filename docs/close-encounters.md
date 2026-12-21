@@ -211,27 +211,43 @@ after 10⁴) and a q = 0.001 pass ends at 10⁻³; at **0.01** the orbit's error
   around the suns, close to the central mass), and the cost was 1.5–3× a fixed-step tree, which ejects
   the suns.
 
-- **Symmetrization bug (inherited from HUAYNO's formula).** The fly-by time's rate of change contains
-  G(mᵢ+mⱼ)/(r·|v|²), which explodes for pairs moving almost together, and the correction was clamped in
-  one direction only, so such pairs' (huge, irrelevant) fly-by time collapsed to almost nothing (3×10⁴ →
-  10⁻⁴). Now only the shorter of the two raw times is symmetrized, and the correction is clamped to a
-  factor between 2/3 and 2. Tests 1–7 were unaffected.
-- **Grouped tree walk.** One walk per group of nearby (Morton-consecutive) bodies, tested against the
-  group's bounding box, collects accepted nodes and the bodies of opened leaves; both lists are evaluated
-  for every body of the group in tight loops. It is more accurate than one walk per body (fast bodies
-  found in a 20000-particle disk: 638 vs 895, exact 624) but, without explicit SIMD, slower: the
-  compiler does not vectorize the double-precision loops (~15 ns per interaction, mostly the pair step
-  with its square roots). The speed-up has to come from explicit float SIMD in the WebAssembly build;
-  natively the per-body walk stays the default.
-- **Galaxy + two suns** (20000 particles, the suns' pass 3 units outside the galaxy, t = 1): fixed-step
-  tree total energy 1.5×10⁻⁴, suns' orbit 4.2×10⁻⁴, 136 s; HHS (η = 0.05) 2.5×10⁻⁴ (the tree's own
-  error dominates), suns' orbit 2.0×10⁻⁴, 187 s. A mild encounter (closest ≈ 0.017): HHS's advantage
-  shows in the harder ones (tests 1, 2, 5), where the fixed step ejects.
+- **Symmetrization fix.** HUAYNO's fly-by symmetrization term contains G(mᵢ+mⱼ)/(r·|v|²), which explodes
+  for pairs moving almost together, and the correction was clamped in one direction only, so such pairs'
+  (huge, irrelevant) fly-by time could collapse to almost nothing. Now only the shorter of the two raw
+  times is symmetrized, and the correction is clamped to [−1, 1] (a factor between 2/3 and 2).
+
+### Faster tree walk
+
+- **Grouped walk** (`walkGroups` in `tree.hpp`, default group size 32). Morton-consecutive bodies share
+  one walk, tested against the group's bounding box (stricter than a per-body test); accepted nodes and
+  the bodies of opened leaves go into an interaction list evaluated with the group's bodies in the inner
+  loop (contiguous arrays, no reduction across iterations), so compilers vectorize it without fast-math.
+  Pair steps use a branch-free copy of the criterion (`pairStepBranchless`, identical to `pairStepRaw` on
+  10⁶ random pairs).
+- **Compiler flags.** GCC only vectorizes `sqrt` without `-fno-math-errno`, only if-converts selects around
+  divisions without `-fno-trapping-math`, and vectorizes little at `-O2`; the native tests use
+  `-O3 -fno-math-errno -fno-trapping-math` (clang, used for WebAssembly, defaults to both).
+- **Where the time went.** 20000 clustered bodies: walking the tree 6 ms, forces (13.4M interactions,
+  vectorized, ~2.4 ns each) 32 ms, **pair steps 75 ms**.
+- **Pair steps only where they can matter.** The integrator only asks whether a body is faster than its
+  level's Δt, so `compute` gets a `tauNeed`. For each opened-leaf body, a conservative lower bound of its
+  step with any group member (distance to the group's box, the heaviest member, the fastest possible
+  relative speed, the symmetrization's at most 1.5×) skips the exact pair steps for the whole group when it
+  is ≥ Δt. 2000 bodies: 15 → 9 ms.
+
+| `tests/tree_check`, 20000 clustered bodies | force error | fast bodies missed (of 13416 with step < 0.001) | time |
+|---|---|---|---|
+| per-body walk | 5.7×10⁻³ | 35 | 88 ms |
+| grouped walk (32) | 1.9×10⁻³ | 2 | 123 ms |
+
+(That test is deliberately extreme: 67% of its bodies are really fast. In a galaxy, where a few percent
+are, the skip removes almost all pair steps.) With the grouped walk, test 7 (cluster, trees at every
+level) improved from 1.4×10⁻³ to 4.6×10⁻⁴; tests 1–6 are unchanged.
 
 ### Next steps
 
-2. (rest) Faster tree walks (groups, SIMD, as on the CPU page), then the WebAssembly / Web Worker version
-   of the integrator for the CPU pages.
+2. (rest) The WebAssembly / Web Worker version of the integrator for the CPU pages (float, SIMD128: twice
+   the vector width of the native double build).
 3. GPU: the outer level with the existing solvers; fast subsystems compacted (prefix sums), small ones
    integrated in one workgroup relative to their center of mass (float32 precision), large ones through
    the normal kernels.

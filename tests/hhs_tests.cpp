@@ -195,6 +195,8 @@ int main(int argc, char** argv) {
     }
 
     }
+
+    // A small cluster (Plummer sphere), shared by tests 6 and 7.
     auto plummer = [] {
         Sim s; s.p.eps2 = 1e-8;
         std::mt19937 rng(42);

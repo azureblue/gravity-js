@@ -1,0 +1,78 @@
+// Checks of the tree solver: branch-free pair step vs the original, and the
+// grouped walk vs the per-body walk vs direct sums (accelerations, pair steps,
+// time).
+#include "../src/integrator/hhs.hpp"
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include <vector>
+typedef unsigned int uint;
+
+int main() {
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<double> U(-1, 1);
+    // 1. pair step: branch-free vs branching, random pairs incl. degenerate ones
+    {
+        hhs::Params<double> p; p.eps2 = 1e-6;
+        double maxRel = 0; int mismatches = 0;
+        for (int t = 0; t < 1000000; t++) {
+            double v[7];
+            for (double& q : v) q = U(rng) * std::pow(10.0, 3 * U(rng));
+            if (t % 7 == 0) v[3] = v[4] = v[5] = 0;  // no relative velocity
+            if (t % 11 == 0) v[6] = 0;               // massless pair
+            v[6] = std::fabs(v[6]);
+            const double a = hhs::pairStepRaw(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+            const double b = hhs::pairStepBranchless(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+            const double rel = (a >= 1e299 && b >= 1e299) ? 0 : std::fabs(a / b - 1);
+            if (!(rel < 1e-12)) mismatches++;
+            if (rel == rel) maxRel = std::max(maxRel, rel);
+        }
+        std::printf("pair step, branch-free vs original, 1e6 random pairs: %d mismatches, max relative difference %.1e\n", mismatches, maxRel);
+    }
+    // 2. tree walks vs direct sums on a clustered distribution
+    for (int n : {2000, 20000}) {
+        std::vector<double> x, y, z, vx, vy, vz, m;
+        std::normal_distribution<double> Ng(0, 1);
+        for (int i = 0; i < n; i++) {
+            const int c = i % 4;
+            const double r = 0.3 * std::pow(std::fabs(Ng(rng)), 2);
+            const double th = 2 * M_PI * (U(rng) + 1) / 2;
+            x.push_back(c * 0.7 - 1 + r * std::cos(th)); y.push_back((c % 2) * 0.6 + r * std::sin(th)); z.push_back(0);
+            vx.push_back(0.3 * Ng(rng)); vy.push_back(0.3 * Ng(rng)); vz.push_back(0);
+            m.push_back((0.5 + (U(rng) + 1) / 2) / n);
+        }
+        hhs::Bodies<double> b{uint(n), x.data(), y.data(), z.data(), vx.data(), vy.data(), vz.data(), m.data()};
+        hhs::Params<double> p; p.eps2 = 1e-6; p.eta = 0.05;
+        static std::vector<char> mem(size_t(1) << 28);
+        hhs::Arena ar{mem.data(), mem.size()};
+        std::vector<uint> set(n);
+        for (int i = 0; i < n; i++) set[i] = i;
+        // direct reference (accelerations and exact per-body shortest steps)
+        std::vector<double> dax(n), day(n), dtau(n, 1e300);
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++) if (j != i) {
+                const double dx = x[j] - x[i], dy = y[j] - y[i], r2 = dx * dx + dy * dy + p.eps2, s = m[j] / (r2 * std::sqrt(r2));
+                dax[i] += dx * s; day[i] += dy * s;
+                dtau[i] = std::min(dtau[i], hhs::pairStep(b, p, i, j));
+            }
+        for (uint group : {1u, 32u}) {
+            p.groupSize = group;
+            std::vector<double> ax(n), ay(n), az(n), tau(n);
+            const auto t0 = std::chrono::steady_clock::now();
+            double inter = 0;
+            const double need = 0.001; // the level's dt: only steps below it must be exact
+            for (int rep = 0; rep < 3; rep++) inter = hhs::Tree<double>::compute(b, p, set.data(), n, 0.5, 8, ar, ax.data(), ay.data(), az.data(), tau.data(), need);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 3;
+            double num = 0, den = 0; int tauLonger = 0, fastExact = 0; double tauRatio = 0;
+            for (int i = 0; i < n; i++) {
+                num += std::pow(ax[i] - dax[i], 2) + std::pow(ay[i] - day[i], 2); den += dax[i] * dax[i] + day[i] * day[i];
+                // the tree must not miss a pair faster than `need`: no body fast in truth may look slow
+                if (dtau[i] < need && !(tau[i] < need)) tauLonger++;
+                if (dtau[i] < need) { tauRatio += tau[i] / dtau[i]; fastExact++; }
+            }
+            std::printf("n = %5d, %-17s: rms force error %.2e, %6.1f ms, %.3g interactions, fast (step < %g): %d exact, missed %d, mean step/exact %.3f\n",
+                        n, group == 1 ? "per-body walk" : "grouped walk (32)", std::sqrt(num / den), ms, inter, need, fastExact, tauLonger, fastExact ? tauRatio / fastExact : 0);
+        }
+    }
+}

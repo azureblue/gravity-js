@@ -46,16 +46,16 @@ public:
     }
 
     // Accelerations within `set` and per-body shortest pair steps, written in set
-    // order (ax[k] for body set[k]). Returns interactions computed.
-    // groupSize > 1: one walk per group of consecutive (nearby) bodies, collecting
-    // interaction lists evaluated in tight loops; 1: the per-body reference walk.
+    // order (ax[k] for body set[k]). Pair steps only matter below `tauNeed` (the
+    // integrator only asks whether a body is faster than its level's dt): a
+    // body's tau is exact if it is below tauNeed, otherwise some value >= tauNeed
+    // (tauNeed = 0: no steps at all). Returns interactions computed.
     static double compute(const Bodies<Real>& b, const Params<Real>& p, const uint* set, uint n, Real theta,
-                          uint leafSize, Arena& arena, Real* ax, Real* ay, Real* az, Real* tau, uint groupSize = 16) {
+                          uint leafSize, Arena& arena, Real* ax, Real* ay, Real* az, Real* tau, Real tauNeed) {
         const unsigned long mark = arena.mark();
         Tree t;
         t.build(b, set, n, leafSize, theta, arena);
-        const double inter = groupSize > 1 ? t.walkGroups(p, groupSize, arena, ax, ay, az, tau)
-                                           : t.walk(b, p, set, ax, ay, az, tau);
+        const double inter = p.groupSize > 1 ? t.walkGroups(p, ax, ay, az, tau, arena, tauNeed) : t.walk(b, p, set, ax, ay, az, tau);
         arena.release(mark);
         return inter;
     }
@@ -183,85 +183,117 @@ private:
         return id;
     }
 
-    // Grouped walk: for each group of up to g consecutive sorted bodies, one walk
-    // tested against the group's bounding box (conservative for every body in it)
-    // collects accepted nodes and the bodies of opened leaves; both lists are then
-    // evaluated for every body of the group in tight loops over contiguous arrays.
-    double walkGroups(const Params<Real>& p, uint g, Arena& a, Real* ax, Real* ay, Real* az, Real* tau) {
-        // Lists: at most every node / every body once per group.
-        Real *nx = a.alloc<Real>(nodeCount), *ny = a.alloc<Real>(nodeCount), *nz = a.alloc<Real>(nodeCount);
-        Real *nm = a.alloc<Real>(nodeCount), *nr = a.alloc<Real>(nodeCount);
-        uint* lb = a.alloc<uint>(n);
-        Real *bx = a.alloc<Real>(n), *by = a.alloc<Real>(n), *bz = a.alloc<Real>(n), *bm = a.alloc<Real>(n);
-        Real *bvx = a.alloc<Real>(n), *bvy = a.alloc<Real>(n), *bvz = a.alloc<Real>(n);
-        const Real rt2 = sqrt_(Real(2));
+    static const uint MAX_GROUP = 64;
+    static const uint LIST_CAP = 4096; // interaction list entries (stays in cache)
+
+    // Grouped walk: up to groupSize consecutive (Morton-sorted, so nearby) bodies
+    // share one walk, tested against the group's bounding box (stricter than a
+    // per-body test). Accepted nodes and the bodies of opened leaves go into an
+    // interaction list, evaluated with the group's bodies in the inner loop:
+    // contiguous arrays and no reduction across iterations, so compilers
+    // vectorize it (SSE/AVX natively, SIMD128 in WebAssembly) without fast-math.
+    double walkGroups(const Params<Real>& p, Real* ax, Real* ay, Real* az, Real* tau, Arena& arena, Real tauNeed) {
+        const unsigned long mark = arena.mark();
+        Real *lx = arena.alloc<Real>(LIST_CAP), *ly = arena.alloc<Real>(LIST_CAP);
+        Real *lz = arena.alloc<Real>(LIST_CAP), *lm = arena.alloc<Real>(LIST_CAP);
+        Real gax[MAX_GROUP], gay[MAX_GROUP], gaz[MAX_GROUP], gtau[MAX_GROUP];
+        const uint G = p.groupSize < MAX_GROUP ? p.groupSize : MAX_GROUP;
+        const Real big = Real(1e300), invSqrt2 = Real(0.7071067811865476);
         double inter = 0;
-        for (uint g0 = 0; g0 < n; g0 += g) {
-            const uint g1 = g0 + g < n ? g0 + g : n;
-            Real minx = x[g0], maxx = minx, miny = y[g0], maxy = miny;
-            for (uint k = g0 + 1; k < g1; k++) {
-                if (x[k] < minx) minx = x[k];
-                if (x[k] > maxx) maxx = x[k];
-                if (y[k] < miny) miny = y[k];
-                if (y[k] > maxy) maxy = y[k];
+
+        for (uint g = 0; g < n; g += G) {
+            const uint gc = g + G <= n ? G : n - g;
+            const Real *gx = x + g, *gy = y + g, *gz = z + g, *gm = m + g;
+            const Real *gvx = vx + g, *gvy = vy + g, *gvz = vz + g;
+            Real bminx = gx[0], bmaxx = bminx, bminy = gy[0], bmaxy = bminy, bminz = gz[0], bmaxz = bminz, mmax = 0, vmax2 = 0;
+            for (uint k = 0; k < gc; k++) {
+                bminx = gx[k] < bminx ? gx[k] : bminx; bmaxx = gx[k] > bmaxx ? gx[k] : bmaxx;
+                bminy = gy[k] < bminy ? gy[k] : bminy; bmaxy = gy[k] > bmaxy ? gy[k] : bmaxy;
+                bminz = gz[k] < bminz ? gz[k] : bminz; bmaxz = gz[k] > bmaxz ? gz[k] : bmaxz;
+                mmax = gm[k] > mmax ? gm[k] : mmax;
+                const Real v2 = gvx[k] * gvx[k] + gvy[k] * gvy[k] + gvz[k] * gvz[k];
+                vmax2 = v2 > vmax2 ? v2 : vmax2;
+                gax[k] = gay[k] = gaz[k] = 0;
+                gtau[k] = big;
             }
-            uint nn = 0, nb = 0;
+            const Real vmax = sqrt_(vmax2);
+            Real nodeTau = big; // free-fall estimate from accepted nodes (for the whole group)
+            uint L = 0;
+
+            // Adds the pull of list entries [0, L) on the group's bodies.
+            auto flush = [&] {
+                for (uint j = 0; j < L; j++) {
+                    const Real sx = lx[j], sy = ly[j], sz = lz[j], sm = p.G * lm[j];
+                    for (uint k = 0; k < gc; k++) {
+                        const Real dx = sx - gx[k], dy = sy - gy[k], dz = sz - gz[k];
+                        const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
+                        const Real inv3 = r2 > 0 ? 1 / (r2 * sqrt_(r2)) : 0; // self (eps = 0): no force
+                        const Real s = sm * inv3;
+                        gax[k] += dx * s; gay[k] += dy * s; gaz[k] += dz * s;
+                    }
+                }
+                inter += double(L) * gc;
+                L = 0;
+            };
+
             for (uint node = 0; node < nodeCount;) {
                 const TreeNode<Real>& nd = nodes[node];
-                Real dx = minx - nd.cx > nd.cx - maxx ? minx - nd.cx : nd.cx - maxx;
-                Real dy = miny - nd.cy > nd.cy - maxy ? miny - nd.cy : nd.cy - maxy;
-                if (dx < 0) dx = 0;
-                if (dy < 0) dy = 0;
-                if (dx * dx + dy * dy > nd.crit * nd.crit) {
-                    nx[nn] = nd.cx; ny[nn] = nd.cy; nz[nn] = nd.cz; nm[nn] = nd.m; nr[nn] = nd.reach; nn++;
+                Real dx = bminx - nd.cx; dx = nd.cx - bmaxx > dx ? nd.cx - bmaxx : dx; dx = dx > 0 ? dx : 0;
+                Real dy = bminy - nd.cy; dy = nd.cy - bmaxy > dy ? nd.cy - bmaxy : dy; dy = dy > 0 ? dy : 0;
+                Real dz = bminz - nd.cz; dz = nd.cz - bmaxz > dz ? nd.cz - bmaxz : dz; dz = dz > 0 ? dz : 0;
+                const Real d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > nd.crit * nd.crit) { // far from the whole group: one mass
+                    if (L == LIST_CAP) flush();
+                    lx[L] = nd.cx; ly[L] = nd.cy; lz[L] = nd.cz; lm[L] = nd.m; L++;
+                    const Real dmin = sqrt_(d2) - nd.reach;
+                    if (dmin > 0) {
+                        const Real r = sqrt_(dmin * dmin + p.eps2);
+                        const Real tn = p.eta * sqrt_(r * r * r / (p.G * (mmax + nd.m))) * invSqrt2;
+                        nodeTau = tn < nodeTau ? tn : nodeTau;
+                    }
                     node = nd.next;
-                } else if (nd.leaf) {
-                    for (uint j = nd.first; j < nd.first + nd.count; j++) lb[nb++] = j;
+                } else if (nd.leaf) { // opened leaf: its bodies, with exact pair steps where they can matter
+                    for (uint j = nd.first; j < nd.first + nd.count; j++) {
+                        if (L == LIST_CAP) flush();
+                        lx[L] = x[j]; ly[L] = y[j]; lz[L] = z[j]; lm[L] = m[j]; L++;
+                        const Real sx = x[j], sy = y[j], sz = z[j], svx = vx[j], svy = vy[j], svz = vz[j], sm = m[j];
+                        // Lower bound of j's pair step with any group member: distance to the
+                        // group's box, the heaviest member, the fastest possible relative speed,
+                        // and the symmetrization (at most 1.5x shorter); the weak fly-by
+                        // relaxation only lengthens steps. If even that is >= tauNeed, j can't
+                        // make anyone in the group fast: skip the exact steps for the group.
+                        if (tauNeed <= 0) continue;
+                        {
+                            Real ex = bminx - sx; ex = sx - bmaxx > ex ? sx - bmaxx : ex; ex = ex > 0 ? ex : 0;
+                            Real ey = bminy - sy; ey = sy - bmaxy > ey ? sy - bmaxy : ey; ey = ey > 0 ? ey : 0;
+                            Real ez = bminz - sz; ez = sz - bmaxz > ez ? sz - bmaxz : ez; ez = ez > 0 ? ez : 0;
+                            const Real r2 = ex * ex + ey * ey + ez * ez + p.eps2, r = sqrt_(r2);
+                            const Real tff = p.eta * sqrt_(r2 * r / (p.G * (mmax + sm))) * invSqrt2;
+                            const Real vrel = vmax + sqrt_(svx * svx + svy * svy + svz * svz);
+                            const Real tfb = vrel > 0 ? p.eta * r / vrel : big;
+                            const Real bound = (tff < tfb ? tff : tfb) / Real(1.5);
+                            if (bound >= tauNeed) continue;
+                        }
+                        for (uint k = 0; k < gc; k++) {
+                            const Real t = pairStepBranchless(p, sx - gx[k], sy - gy[k], sz - gz[k],
+                                                              svx - gvx[k], svy - gvy[k], svz - gvz[k], gm[k] + sm);
+                            const bool self = j == g + k;
+                            gtau[k] = (!self && t < gtau[k]) ? t : gtau[k];
+                        }
+                    }
                     node = nd.next;
                 } else {
                     node++;
                 }
             }
-            for (uint l = 0; l < nb; l++) {
-                const uint j = lb[l];
-                bx[l] = x[j]; by[l] = y[j]; bz[l] = z[j]; bm[l] = m[j]; bvx[l] = vx[j]; bvy[l] = vy[j]; bvz[l] = vz[j];
+            flush();
+            for (uint k = 0; k < gc; k++) {
+                const uint i = order[g + k]; // position in the set
+                ax[i] = gax[k]; ay[i] = gay[k]; az[i] = gaz[k];
+                tau[i] = gtau[k] < nodeTau ? gtau[k] : nodeTau;
             }
-            for (uint k = g0; k < g1; k++) {
-                const Real px = x[k], py = y[k], pz = z[k], pm = m[k];
-                // Forces: pure arithmetic over contiguous arrays (vectorizable).
-                // The body itself is in the body list and adds nothing (d = 0).
-                Real a0 = 0, a1 = 0, a2 = 0;
-                for (uint l = 0; l < nn; l++) {
-                    const Real dx = nx[l] - px, dy = ny[l] - py, dz = nz[l] - pz;
-                    const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2, inv = 1 / sqrt_(r2), s = p.G * nm[l] * inv * inv * inv;
-                    a0 += dx * s; a1 += dy * s; a2 += dz * s;
-                }
-                for (uint l = 0; l < nb; l++) {
-                    const Real dx = bx[l] - px, dy = by[l] - py, dz = bz[l] - pz;
-                    const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2, inv = 1 / sqrt_(r2), s = p.G * bm[l] * inv * inv * inv;
-                    a0 += dx * s; a1 += dy * s; a2 += dz * s;
-                }
-                // Steps: nodes by a conservative free-fall estimate (their mass at the
-                // nearest point any of their bodies can be), listed bodies exactly.
-                Real t = Real(1e300);
-                for (uint l = 0; l < nn; l++) {
-                    const Real dx = nx[l] - px, dy = ny[l] - py, dz = nz[l] - pz;
-                    Real dmin = sqrt_(dx * dx + dy * dy + dz * dz) - nr[l];
-                    if (dmin < 0) dmin = 0;
-                    const Real r2 = dmin * dmin + p.eps2, r = sqrt_(r2);
-                    const Real tn = p.eta * sqrt_(r2 * r / (p.G * (pm + nm[l]))) / rt2;
-                    t = tn < t ? tn : t;
-                }
-                for (uint l = 0; l < nb; l++) {
-                    if (lb[l] == k) continue;
-                    const Real tp = pairStepRaw(p, bx[l] - px, by[l] - py, bz[l] - pz, bvx[l] - vx[k], bvy[l] - vy[k], bvz[l] - vz[k], pm + bm[l]);
-                    t = tp < t ? tp : t;
-                }
-                const uint i = order[k];
-                ax[i] = a0; ay[i] = a1; az[i] = a2; tau[i] = t;
-            }
-            inter += double(g1 - g0) * (nn + nb - 1);
         }
+        arena.release(mark);
         return inter;
     }
 
