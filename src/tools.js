@@ -346,6 +346,12 @@ export class Toolset {
         this.action = { kind: this.tool, start: [wx, wy], end: [wx, wy] };
       }
     });
+    // The pointer as seen over the whole window: over the simulation it shows the
+    // tool's outline, over a panel none (and it returns as soon as the pointer
+    // is back, whichever element reports the move first).
+    window.addEventListener('pointermove', (e) => {
+      this.pointer = e.target === c || this.action ? { x: e.clientX, y: e.clientY } : null;
+    });
     c.addEventListener('pointermove', (e) => {
       this.pointer = { x: e.clientX, y: e.clientY };
       const a = this.action;
@@ -370,6 +376,7 @@ export class Toolset {
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
     c.addEventListener('pointerleave', () => !this.action && (this.pointer = null));
+    document.addEventListener('pointerleave', () => !this.action && (this.pointer = null)); // left the window
     c.addEventListener(
       'wheel',
       (e) => {
@@ -459,12 +466,23 @@ export class Toolset {
   }
 
   // ---------- per frame: brush emission and overlay ----------
+  // The next frame is requested first, and painting and drawing can't stop the
+  // loop: an exception in either (say, from the page's onAdd) used to end it
+  // for good, leaving the overlay blank while adding on release still worked.
   tick(now) {
+    requestAnimationFrame((t) => this.tick(t));
     const dt = Math.min((now - this.lastTime) / 1000, 0.1);
     this.lastTime = now;
-    if (this.action?.kind === 'brush' && this.pointer) this.paint(dt);
-    this.draw();
-    requestAnimationFrame((t) => this.tick(t));
+    try {
+      if (this.action?.kind === 'brush' && this.pointer) this.paint(dt);
+    } catch (e) {
+      console.error('brush:', e);
+    }
+    try {
+      this.draw();
+    } catch (e) {
+      console.error('tool overlay:', e);
+    }
   }
 
   draw() {
@@ -494,7 +512,7 @@ export class Toolset {
       ctx.stroke();
       return;
     }
-    const center = a ? toScreen(a.start) : this.pointer && [this.pointer.x - r.left, this.pointer.y - r.top];
+    const center = a?.start ? toScreen(a.start) : this.pointer && [this.pointer.x - r.left, this.pointer.y - r.top];
     if (!center) return;
     const radius = this.tool === 'galaxy'
       ? this.param('galaxy', 'radius') * pxPerWorld
@@ -502,7 +520,7 @@ export class Toolset {
     ctx.beginPath();
     ctx.arc(center[0], center[1], Math.min(radius, 2000), 0, 2 * Math.PI);
     ctx.stroke();
-    if (a && (a.kind === 'body' || a.kind === 'galaxy')) {
+    if (a?.start && (a.kind === 'body' || a.kind === 'galaxy')) {
       const tip = toScreen(a.end);
       const dx = tip[0] - center[0], dy = tip[1] - center[1];
       const len = Math.hypot(dx, dy);
