@@ -244,7 +244,7 @@ function mergeDebrisCpu(pos, vel, n, real, { debrisSize, units }) {
         for (let gy = y0; gy <= y1; gy++)
           for (let gx = x0; gx <= x1; gx++) {
             const h = (Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663) ^ Math.imul(gz, 83492791)) & (H - 1);
-            for (let j = head[h]; j >= 0; j = next[j]) {
+            for (let j = head[h], guard = 0; j >= 0 && guard < 64; j = next[j], guard++) { // at most 64 per cell (as on the GPU)
               const mj = pos[4 * j + 3];
               if (j === i || mj < mi || (mj === mi && j > i)) continue; // not heavier
               const dx = pos[4 * j] - x, dy = pos[4 * j + 1] - y, dz = pos[4 * j + 2] - z, reach = ri + rad[j];

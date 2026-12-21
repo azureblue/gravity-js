@@ -244,6 +244,7 @@ fn merge(@builtin(global_invocation_id) gid: vec3u) {
 const ROCK_AU: f32 = 3.617e-3; // radius in AU of a body of 1 solar mass at rock density (3000 kg/m³)
 const MERGE_MAX: u32 = 4096u;  // merges per step (more: the rest wait a step)
 const CELL: f32 = 4.0;         // hash grid cells: this × the largest debris radius
+const CHAIN: u32 = 64u;        // bodies looked at per cell (find)
 
 fn debrisRadius(p: vec4f) -> f32 {
   return params.debrisScale * ROCK_AU * pow(max(p.w * params.massUnit, 0.0), 1.0 / 3.0) / params.lengthAU;
@@ -346,7 +347,9 @@ fn find(@builtin(global_invocation_id) gid: vec3u) {
           var j = headsR[hashOf(vec3i(cx, cy, cz))];
           var guard = 0u;
           loop {
-            if (j < 0 || guard > 4096u) { break; }
+            // at most CHAIN bodies per cell: with huge collision sizes (Debris size × far up) all debris
+            // falls into a few cells and this would be N² (a GPU hang); contacts beyond wait a step or two
+            if (j < 0 || guard >= CHAIN) { break; }
             guard++;
             let ju = u32(j);
             if (ju != i && heavierBody(ju, i)) {

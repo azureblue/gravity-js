@@ -114,7 +114,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
       // planet (a planetesimal: color and a disk) from 10× the scenario's typical mass to 1000×.
       grown = clamp((log2(m / cam.massRef) - 3.321928) / 6.643856, 0.0, 1.0);
       grown = grown * grown * (3.0 - 2.0 * grown);
-      worldR = cam.debrisSize * 3.617e-3 * pow(mSun, 1.0 / 3.0) * toWorld;
+      worldR = cam.debrisSize * 3.617e-3 * pow(mSun, 1.0 / 3.0) / cam.lengthUnit; // (not Size ×: what collides)
       minPx = cam.minPixels * mix(0.7, 1.4, grown);
       color = mix(vec3f(0.62, 0.55, 0.48) * (0.6 * cam.brightness), planetColor(mSun, ii) * 1.4, grown);
     }
@@ -151,7 +151,12 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
   }
 
   var clip = cam.viewProj * vec4f(p.xyz, 1.0);
-  let r = max(worldR * cam.projScale, (minPx * 2.0 / cam.viewport) * clip.w);
+  var r = max(worldR * cam.projScale, (minPx * 2.0 / cam.viewport) * clip.w);
+  // On-screen size limits (radius in clip units, 2 = the screen height): huge sizes (Size ×,
+  // Debris size ×) would make every body a full-screen quad, which can hang the GPU. Debris and
+  // particles: at most 24 px; planets, stars and black holes (few): 1.5 screen heights.
+  let maxR = select(3.0 * clip.w, 48.0 / cam.viewport.y * clip.w, kind <= DEBRIS);
+  r = min(r, vec2f(maxR * cam.viewport.y / cam.viewport.x, maxR));
   clip = vec4f(clip.xy + corner * r * extent, clip.zw);
   if (v4.w < -0.5) { clip = vec4f(0.0, 0.0, -1.0, 1.0); } // merged into another body: not drawn
 

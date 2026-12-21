@@ -68,7 +68,7 @@ void main() {
   if (kind == 1) { // debris: at its collision size, looking more like a planet as it grows (particles.wgsl)
     grown = clamp((log2(m / massRef) - 3.321928) / 6.643856, 0.0, 1.0); // 10× to 1000× the typical mass
     grown = grown * grown * (3.0 - 2.0 * grown);
-    worldR = debrisSize * 3.617e-3 * pow(mSun, 1.0 / 3.0) * toWorld;
+    worldR = debrisSize * 3.617e-3 * pow(mSun, 1.0 / 3.0) / lengthUnit; // (not Size ×: what collides)
     minPx = minPixels * mix(0.7, 1.4, grown);
     color = mix(vec3(0.62, 0.55, 0.48) * (0.6 * brightness), planetColor(mSun, uint(ii)) * 1.4, grown);
   } else if (kind == 2) { // planet
@@ -98,6 +98,9 @@ void main() {
   }
   vec4 clip = viewProj * vec4(p.xyz, 1.0);
   vec2 r = max(worldR * projScale, (minPx * 2.0 / viewport) * clip.w);
+  // on-screen size limits (particles.wgsl): debris and particles at most 24 px, the rest 1.5 screen heights
+  float maxR = (kind <= 1 ? 48.0 / viewport.y : 3.0) * clip.w;
+  r = min(r, vec2(maxR * viewport.y / viewport.x, maxR));
   gl_Position = vec4(clip.xy + corner * r * extent, clip.zw);
   if (v4.w < -0.5) gl_Position = vec4(0.0, 0.0, 2.0, 1.0); // merged into another body: not drawn
   uv = corner * extent;

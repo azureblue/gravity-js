@@ -299,7 +299,7 @@ async function init() {
       speedScale,
       massRef,
       sizeScale: ui.sizeScale,
-      debrisSize: ui.debrisSize,
+      debrisSize: ui.collisions ? ui.debrisSize : 0, // drawn at its collision size only when it collides
       units,
       trails: ui.trails,
       trailFade: ui.trailFade,

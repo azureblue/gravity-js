@@ -397,7 +397,7 @@ async function init() {
       speedScale,
       massRef,
       sizeScale: ui.sizeScale,
-      debrisSize: ui.debrisSize,
+      debrisSize: 0, // no merging here: debris is a plain speck
       units,
       trails: ui.trails,
       trailFade: ui.trailFade,
