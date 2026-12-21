@@ -410,6 +410,9 @@ accurate; θ = 0.6 instead of 0.5 triples the galaxy's error.
 
 ### Next steps
 
+The plan, with designs and tests: [roadmap.md](roadmap.md).
+
+
 2. (rest) More of the step in parallel: the direct sums of mid-sized sets, gathers and kicks; the
    independent subsets of a level (connected components, as in Jänes et al. 2014) on different threads.
    (Done: the energy budget above resolves heavy pairs without shrinking the light particles' steps.)

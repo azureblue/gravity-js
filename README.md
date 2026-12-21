@@ -257,6 +257,7 @@ compute vs. render, using timestamp queries.
 - `src/cpu/`: C++ kernels (`nbody.cpp`, `bh.cpp`, shared `simd.hpp`) + Makefile, Web Workers, page scripts;
   `bh_shared.js` + `bh_shared_worker.js`: the shared-memory mode.
 - `serve.py`: static server with cross-origin isolation and no caching.
+- `docs/roadmap.md`: what comes next (collisions, GPU trees for the fast sets, 3D, ...).
 - `docs/close-encounters.md`: why close passes eject bodies, how established codes handle it, and the chosen
   design (hierarchical Hamiltonian splitting) with its test results.
 - `src/hhs/`: the hierarchical integrator on the GPU (`simulation.js`: buffers and the schedule; `shaders/`:
