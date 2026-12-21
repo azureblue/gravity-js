@@ -251,6 +251,14 @@ export const PRESETS = {
       return { pos: b.zeroMomentum().pos, vel: b.vel, massRef: m, heavy: 0 };
     },
   },
+
+  empty: {
+    name: 'Empty (add bodies with the tools)',
+    // No bodies whatever the count; colors are scaled for the brush's bodies.
+    generate() {
+      return { pos: new Float32Array(0), vel: new Float32Array(0), massRef: Settings.tools.brush.mass, heavy: 0 };
+    },
+  },
 };
 
 for (const [key, preset] of Object.entries(PRESETS)) {

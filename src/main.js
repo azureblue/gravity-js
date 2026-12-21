@@ -273,7 +273,7 @@ async function init() {
       radius: ui.pointRadius * ui.size,
       minPixels: ui.size * dpr,
       // Keep overall image brightness roughly independent of body count.
-      brightness: ui.exposure * ui.brightness * Math.sqrt(ui.exposureBodies / sim.count),
+      brightness: ui.exposure * ui.brightness * Math.sqrt(ui.exposureBodies / Math.max(sim.count, 1024)),
       speedScale,
       massRef,
       sizeScale: ui.sizeScale,

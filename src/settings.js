@@ -12,7 +12,7 @@
  */
 export const Settings = {
     scenario: {
-        // the scenario a page starts with: galaxy, collision, protoplanetary, solar, collapse (presets.js)
+        // the scenario a page starts with: galaxy, collision, protoplanetary, solar, collapse, empty (presets.js)
         preset: "galaxy",
         // seed of the generated bodies: the same seed gives the same bodies (on every page, at the same count);
         // 0: a new random seed on every reset
@@ -45,6 +45,8 @@ export const Settings = {
             heavyOnly: true,
         },
         collapse: { dt: 0.001, softening: 0.02, halfHeight: 1.3, speedScale: 2.0, eta: 0.05 },
+        // no bodies: add them with the tools
+        empty: { dt: 0.001, softening: 0.01, halfHeight: 1.3, speedScale: 1.0, eta: 0.02 },
     },
 
     physics: {
@@ -66,7 +68,7 @@ export const Settings = {
         // world units per point size
         pointRadius: 0.0025,
         // brightness of one body at exposureBodies bodies: the image keeps about the same brightness at any count
-        // (it goes with 1/√n)
+        // (it goes with 1/√n, from 1024 bodies down it stays)
         exposure: 0.35,
         exposureBodies: 16384,
         // the panels (H toggles them)

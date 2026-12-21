@@ -235,7 +235,7 @@ async function init() {
       refreshAll();
     }
     const data = generatePreset(ui.preset, ui.count, scenarioSeed(), { heavyOnly: false });
-    n = ui.count;
+    n = data.pos.length / 4; // not always ui.count (the empty scenario)
     pos = data.pos;
     vel = data.vel;
     massRef = data.massRef;
@@ -420,7 +420,7 @@ async function init() {
     renderer.render(encoder, view, camera, {
       radius: ui.pointRadius * ui.size,
       minPixels: ui.size * dpr,
-      brightness: ui.exposure * ui.brightness * Math.sqrt(ui.exposureBodies / n),
+      brightness: ui.exposure * ui.brightness * Math.sqrt(ui.exposureBodies / Math.max(n, 1024)),
       speedScale,
       massRef,
       sizeScale: ui.sizeScale,

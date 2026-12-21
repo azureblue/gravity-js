@@ -37,7 +37,8 @@ Values are read as the type of the default; unknown paths and values that don't 
 
 ## Adding bodies (all pages)
 
-The tool panel (top right, `src/tools.js`) adds bodies while the simulation runs:
+The tool panel (top right, `src/tools.js`) adds bodies while the simulation runs: (the **Empty** scenario starts with none,
+for building a system from scratch):
 
 - **Navigate** (1): drag pans, wheel zooms. Right/middle-drag pans in every tool.
 - **Body** (2): press to place, drag to set the velocity vector, release to add. **Like** presets set type
