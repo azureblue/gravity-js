@@ -339,8 +339,6 @@ compute vs. render, using timestamp queries.
 - `src/settings.js`: all tunable values, with URL overrides.
 - `src/stepcontrol.js` + `src/shaders/step_control.wgsl`: the adaptive global step (GPU and CPU versions);
   `src/shaders/step.wgsl`: the solvers' view of it (this step's dt and kick).
-- `src/gpu.js`: the GPU select (browsers don't list GPUs: it asks with each power preference and lists the
-  distinct ones that answer; `gpu.adapter` in the settings).
 - `src/units.js`: real units. The solvers use G = 1; each scenario says what 1 is: planetary systems
   1 AU and 1 Sun (time unit 58 days), galaxies 10 kpc and 50 Myr (so 8.9×10¹⁰ Suns), the cold collapse
   10 pc and 1 Myr (2.2×10⁵ Suns). Times, lengths, speeds and masses are shown in them, with a scale bar;

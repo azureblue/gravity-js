@@ -12,8 +12,6 @@ const CONTROLS = {
     + 'All pairs is exact (every body pulls on every other); Barnes–Hut, particle-mesh and TreePM '
     + 'approximate distant bodies to handle many more; Adaptive steps resolves close passes precisely. '
     + 'WebGL2 runs where WebGPU doesn\'t (most phones). Switching keeps the scenario.',
-  adapter: 'The graphics card the page runs on. Browsers choose it themselves; this lists the ones that answered. '
-    + 'Software rendering is ~100× slower.',
   preset: 'The starting system. Each has its own units: the solar system in AU and days, galaxies in '
     + 'kiloparsecs and millions of years, the cloud collapse in parsecs.',
   count: 'How many bodies. Cost grows with it: on All pairs with the square of it.',

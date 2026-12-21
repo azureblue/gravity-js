@@ -7,7 +7,6 @@ import { GpuTimer } from '../timer.js';
 import { PRESETS, generatePreset } from '../presets.js';
 import { pageSettings, scenarioSeed, selectValue } from '../settings.js';
 import { Toolset } from '../tools.js';
-import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
 
 const $ = (id) => document.getElementById(id);
@@ -60,12 +59,11 @@ async function init() {
     fail('WebGPU is not available in this browser. Try a recent Chrome/Edge, or Firefox/Safari with WebGPU enabled.');
     return;
   }
-  const adapter = await requestAdapter();
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) {
     fail('No WebGPU adapter found.');
     return;
   }
-  showAdapters(adapter); // fills the GPU select (async; the page goes on)
   const device = await adapter.requestDevice({
     requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
     requiredLimits: {

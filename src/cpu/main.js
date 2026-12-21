@@ -14,7 +14,6 @@ import { PRESETS, generatePreset } from '../presets.js';
 import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '../settings.js';
 import { Toolset } from '../tools.js';
 import { grownCapacity } from '../append.js';
-import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
 import { CpuStepControl, bindAdaptive, bindCheckbox, formatStep } from '../stepcontrol.js';
 import { correctCpu } from '../bodysoftening.js';
@@ -48,12 +47,11 @@ async function init() {
     fail('WebGPU is not available in this browser (it is used for drawing). Try a recent Chrome/Edge, or Firefox/Safari with WebGPU enabled.');
     return;
   }
-  const adapter = await requestAdapter();
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) {
     fail('No WebGPU adapter found.');
     return;
   }
-  showAdapters(adapter); // fills the GPU select (async; the page goes on)
   const device = await adapter.requestDevice();
   device.lost.then((info) => fail(`WebGPU device lost: ${info.message}`));
   device.addEventListener('uncapturederror', (e) => console.error(e.error.message));

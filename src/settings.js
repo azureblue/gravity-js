@@ -69,11 +69,6 @@ export const Settings = {
         growth: 2,
     },
 
-    gpu: {
-        // which GPU to ask the browser for: high-performance, low-power or fallback (software). Browsers pick the
-        // GPU themselves from this hint (Chrome on Windows ignores it); the page's GPU select lists what answers
-        adapter: "high-performance",
-    },
 
     physics: {
         // gravitational constant; the slider starts here (the scenarios are made for 1)
