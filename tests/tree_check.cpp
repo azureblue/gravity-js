@@ -26,8 +26,8 @@ int main() {
             v[6] = std::fabs(v[6]);
             v[7] = v[6] * v[6] * std::fabs(U(rng)) / 4; // mass product (<= msum^2 / 4)
             p.budget = t % 3 == 0 ? 0 : std::pow(10.0, 6 * U(rng)); // energy budget: off, or anything
-            const double a = hhs::pairStepRaw(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
-            const double b = hhs::pairStepBranchless(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+            const double a = hhs::pairStepRaw(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], p.eps2);
+            const double b = hhs::pairStepBranchless(p, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], p.eps2);
             const double rel = (a >= 1e29 && b >= 1e29) ? 0 : std::fabs(a / b - 1);
             if (!(rel < 1e-12)) mismatches++;
             if (rel == rel) maxRel = std::max(maxRel, rel);

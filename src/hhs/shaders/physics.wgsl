@@ -1,9 +1,18 @@
 // The pair time step and the pull of one body on another (needs params.wgsl).
+
+// The softening² of a pair with radii ri and rj (planets, stars, black holes; 0 for the
+// rest): eps2, or (bodySoft x the larger radius)² if both have a size and that is
+// larger (hhs_core.hpp, pairEps2).
+fn pairEps2(ri: f32, rj: f32) -> f32 {
+  let e = P.bodySoft * max(ri, rj);
+  return select(P.eps2, e * e, ri > 0.0 && rj > 0.0 && e * e > P.eps2);
+}
+
 // Pair time step (hhs_core.hpp, pairStepBranchless): the shorter of the free-fall
 // and the (relaxed) fly-by time, eta capped by the energy budget, symmetrized.
-fn pairStep(d: vec3f, dv: vec3f, msum: f32, mprod: f32) -> f32 {
+fn pairStep(d: vec3f, dv: vec3f, msum: f32, mprod: f32, eps2: f32) -> f32 {
   let big = 1e30;
-  let r2 = dot(d, d) + P.eps2;
+  let r2 = dot(d, d) + eps2;
   let r = sqrt(r2);
   let mu = P.G * msum;
   let massive = mu > 0.0;
@@ -43,23 +52,25 @@ fn mayBeFast(r2: f32, r: f32, dv2: f32, msum: f32, mprod: f32, need: f32) -> boo
 
 // The pull of source j on a member at (pi, vi), added to a, and the pair's step
 // (if it may be below need) to tau. One function for every kernel, so results
-// don't depend on which kernel ran a level.
-fn pairTerm(pi: vec4f, vi: vec3f, pj: vec4f, vj: vec3f, isSelf: bool, need: f32, a: ptr<function, vec3f>, tau: ptr<function, f32>) {
+// don't depend on which kernel ran a level. vi.w, vj.w: the bodies' radii (pairEps2).
+fn pairTerm(pi: vec4f, vi: vec4f, pj: vec4f, vj: vec4f, isSelf: bool, need: f32, a: ptr<function, vec3f>, tau: ptr<function, f32>) {
   let d = pj.xyz - pi.xyz;
-  let r2 = dot(d, d) + P.eps2;
+  let e2 = pairEps2(vi.w, vj.w);
+  let r2 = dot(d, d) + e2;
   let inv = select(0.0, inverseSqrt(r2), r2 > 0.0); // self with eps = 0: no force
   let r = r2 * inv;
   *a += d * (P.G * pj.w * inv * inv * inv);
-  let dv = vj - vi;
+  let dv = vj.xyz - vi.xyz;
   if (!isSelf && mayBeFast(r2, r, dot(dv, dv), pi.w + pj.w, pi.w * pj.w, need)) {
-    *tau = min(*tau, pairStep(d, dv, pi.w + pj.w, pi.w * pj.w));
+    *tau = min(*tau, pairStep(d, dv, pi.w + pj.w, pi.w * pj.w, e2));
   }
 }
 
-// The pull of a source (pj: position, mass) on a member at pi.
-fn pull(pi: vec4f, pj: vec4f) -> vec3f {
+// The pull of a source (pj: position, mass) on a member at pi, with softening² e2
+// (P.eps2 for tree nodes; pairEps2 of the two radii for bodies).
+fn pull(pi: vec4f, pj: vec4f, e2: f32) -> vec3f {
   let d = pj.xyz - pi.xyz;
-  let r2 = dot(d, d) + P.eps2;
+  let r2 = dot(d, d) + e2;
   let inv = select(0.0, inverseSqrt(r2), r2 > 0.0);
   return d * (P.G * pj.w * inv * inv * inv);
 }

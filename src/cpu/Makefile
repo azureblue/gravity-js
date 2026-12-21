@@ -79,7 +79,7 @@ hhs.wasm: hhs_wasm.cpp ../integrator/hhs.hpp ../integrator/hhs_core.hpp ../integ
 	-Wl,--export=set_params \
 	-Wl,--export=load \
 	-Wl,--export=store \
-	-Wl,--export=count \
+	-Wl,--export=count -Wl,--export=radii \
 	-Wl,--export=energy \
 	-Wl,--export=step \
 	-Wl,--export=leapfrog \
@@ -106,7 +106,7 @@ hhs_threads.wasm: hhs_wasm.cpp ../integrator/hhs.hpp ../integrator/hhs_core.hpp 
 	-Wl,--export=set_params \
 	-Wl,--export=load \
 	-Wl,--export=store \
-	-Wl,--export=count \
+	-Wl,--export=count -Wl,--export=radii \
 	-Wl,--export=energy \
 	-Wl,--export=step \
 	-Wl,--export=leapfrog \

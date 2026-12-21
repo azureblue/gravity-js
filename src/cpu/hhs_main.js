@@ -11,6 +11,7 @@ import { Toolset } from '../tools.js';
 import { grownCapacity } from '../append.js';
 import { requestAdapter, showAdapters } from '../gpu.js';
 import { UNITS, formatDuration, formatLength, formatRate } from '../units.js';
+import { radiusOf } from '../bodysoftening.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -94,7 +95,7 @@ async function init() {
   presetSel.value = ui.preset;
   selectValue($('count'), ui.count);
 
-  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2), energyAcc: (v) => v.toExponential(0), sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2), energyAcc: (v) => v.toExponential(0), sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -112,7 +113,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['eta', 'energyAcc', 'dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['eta', 'energyAcc', 'dt', 'substeps', 'theta', 'softening', 'bodySoftening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Worker ----------
@@ -179,7 +180,7 @@ async function init() {
   function addBodies(p, v) {
     const total = n + p.length / 4;
     if (total > capacity) capacity = grownCapacity(total, capacity);
-    worker.postMessage({ type: 'add', pos: p, vel: v, capacity });
+    worker.postMessage({ type: 'add', pos: p, vel: v, rad: radii(p, v), capacity });
     appendDrawn(p, v);
     E0 = null; // a new system: a new reference energy
   }
@@ -208,7 +209,7 @@ async function init() {
     generation++;
     inFlight = false;
     capacity = grownCapacity(n);
-    worker.postMessage({ type: 'load', pos, vel, capacity });
+    worker.postMessage({ type: 'load', pos, vel, rad: radii(pos, vel), capacity });
 
     view.count = n;
     gpuCapacity = 0; // fresh buffers (and trails) for a new system
@@ -217,10 +218,18 @@ async function init() {
     runStep();
   }
 
+  // Radii of planets, stars and black holes (0 for the rest), for the per-body softening.
+  function radii(p, v) {
+    const r = new Float64Array(p.length / 4);
+    for (let i = 0; i < r.length; i++) r[i] = radiusOf(p, v, i, units);
+    return r;
+  }
+
   function params() {
     return {
       G: ui.G,
       eps2: Math.max(ui.softening ** 2, 1e-12),
+      bodySoft: ui.bodySoftening,
       eta: ui.eta,
       theta: ui.theta,
       maxDepth: ui.maxDepth,

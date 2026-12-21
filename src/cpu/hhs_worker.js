@@ -15,20 +15,24 @@ const view = () => ({
   vel: new Float32Array(mem.buffer, io + 16 * capacity, 4 * capacity),
 });
 
+// The bodies (and their radii) to keep over a restart, or null.
 function copyBodies() {
   const n = ex ? ex.count() : 0;
   if (n === 0) return null;
   ex.store();
   const v = view();
-  return { pos: v.pos.slice(0, 4 * n), vel: v.vel.slice(0, 4 * n) };
+  return { pos: v.pos.slice(0, 4 * n), vel: v.vel.slice(0, 4 * n), rad: new Float64Array(mem.buffer, ex.radii(), n).slice() };
 }
 
-function load(pos, vel, first) {
+// rad: radii of the bodies (planets, stars, black holes; 0 for the rest), for the per-body softening.
+function load(pos, vel, first, rad) {
   const v = view();
   v.pos.set(pos);
   v.vel.set(vel);
   ex.load(first, pos.length / 4);
+  if (rad) new Float64Array(mem.buffer, ex.radii(), capacity).set(rad, first);
 }
+
 
 // The module's imported memory has a linker-set minimum size: try a few.
 function instantiate(module, shared) {
@@ -52,7 +56,7 @@ async function restart(cap, t, keep) {
   ex = instantiate(threaded ? modules.threaded : modules.single, threaded);
   capacity = cap;
   io = ex.setup(cap); // may grow the memory
-  if (keep) load(keep.pos, keep.vel, 0);
+  if (keep) load(keep.pos, keep.vel, 0, keep.rad);
   if (!threaded) return;
   ex.set_threads(threads);
   await Promise.all(Array.from({ length: threads - 1 }, (_, k) => new Promise((resolve, reject) => {
@@ -78,7 +82,7 @@ async function handle(m) {
       postMessage({ type: 'ready', threads });
       break;
     case 'load': // replaces all bodies
-      await restart(m.capacity, threads, { pos: m.pos, vel: m.vel });
+      await restart(m.capacity, threads, { pos: m.pos, vel: m.vel, rad: m.rad });
       break;
     case 'threads':
       await restart(capacity, m.threads, copyBodies());
@@ -87,12 +91,12 @@ async function handle(m) {
     case 'add': {
       const n = ex.count();
       if (n + m.pos.length / 4 > capacity) await restart(m.capacity, threads, copyBodies());
-      load(m.pos, m.vel, n);
+      load(m.pos, m.vel, n, m.rad);
       break;
     }
     case 'step': {
       const p = m.params;
-      ex.set_params(p.G, p.eps2, p.eta, p.theta, p.maxDepth, p.treeMin, p.groupSize, p.leafSize, p.energyAcc);
+      ex.set_params(p.G, p.eps2, p.eta, p.theta, p.maxDepth, p.treeMin, p.groupSize, p.leafSize, p.energyAcc, p.bodySoft ?? 0);
       const t0 = performance.now();
       const statsPtr = m.adaptive ? ex.step(m.dt, m.steps) : ex.leapfrog(m.dt, m.steps);
       const ms = performance.now() - t0;

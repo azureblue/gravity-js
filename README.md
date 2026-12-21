@@ -54,7 +54,10 @@ through each other pull like overlapping spheres, and the adaptive step during s
 the bodies' sizes instead of collapsing. The solvers compute every pair with Softening; a small pass after
 each step corrects the few real-real pairs (both bodies of a pair, so momentum is conserved), so the force
 kernels are unchanged. The radii are the ones the renderer draws (`src/shaders/bodies.wgsl`, twin
-`src/bodies.js`). Not on the adaptive (hierarchical) pages yet.
+`src/bodies.js`). On the adaptive (hierarchical) pages the integrator itself uses the pair softening
+(direct sums, tree leaves, pair steps; `pairEps2` in `hhs_core.hpp` and `physics.wgsl`): two suns passing
+at 0.001 AU then split their steps 13 levels deep instead of 18, with 3× fewer pair evaluations and an
+energy error of 1e-8 instead of 3e-6 (CPU and GPU alike). Merging is not on the adaptive pages yet.
 
 **Merging on contact** ("Merge on contact", `physics.collisions`): planets, stars and black holes closer
 than the sum of their radii merge into one body. Masses add, momentum and the center of mass are kept; the

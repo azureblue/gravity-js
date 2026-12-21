@@ -70,6 +70,7 @@ private:
     uint n = 0, nodeCount = 0, leafSize = 8;
     uint *keys, *order;                 // Morton keys and set positions, sorted
     Real *x, *y, *z, *m, *vx, *vy, *vz; // sorted copies
+    Real* r = nullptr;                  // sorted radii (Bodies::r), or none
     TreeNode<Real>* nodes;
 
     static uint spread16(uint v) {
@@ -90,6 +91,7 @@ private:
         uint* order2 = a.alloc<uint>(n);
         x = a.alloc<Real>(n); y = a.alloc<Real>(n); z = a.alloc<Real>(n); m = a.alloc<Real>(n);
         vx = a.alloc<Real>(n); vy = a.alloc<Real>(n); vz = a.alloc<Real>(n);
+        r = b.r ? a.alloc<Real>(n) : nullptr;
         nodes = a.alloc<TreeNode<Real>>(2ul * n + 2);
 
         Real minx = b.x[set[0]], maxx = minx, miny = b.y[set[0]], maxy = miny;
@@ -129,6 +131,7 @@ private:
             const uint i = set[order[k]];
             x[k] = b.x[i]; y[k] = b.y[i]; z[k] = b.z[i]; m[k] = b.m[i];
             vx[k] = b.vx[i]; vy[k] = b.vy[i]; vz[k] = b.vz[i];
+            if (r) r[k] = b.r[i];
         }
         nodeCount = 0;
         buildNode(0, n, 30, theta);
@@ -228,13 +231,13 @@ private:
         struct Job {
             Tree* t; const Params<Real>* p; const uint* tl; uint nt, G;
             Real *ax, *ay, *az, *tau, tauNeed; Real* lists; double* inter;
-        } job{this, &p, tl, nt, G, ax, ay, az, tau, tauNeed, arena.alloc<Real>(4ul * LIST_CAP * T), arena.alloc<double>(T)};
+        } job{this, &p, tl, nt, G, ax, ay, az, tau, tauNeed, arena.alloc<Real>(5ul * LIST_CAP * T), arena.alloc<double>(T)};
         for (uint t = 0; t < T; t++) job.inter[t] = 0;
         auto run = [](void* c, uint group, uint thread) {
             Job& j = *(Job*)c;
             const uint g = group * j.G, gc = g + j.G <= j.nt ? j.G : j.nt - g;
-            Real* l = j.lists + 4ul * LIST_CAP * thread;
-            j.inter[thread] += j.t->walkGroup(*j.p, j.tl + g, gc, l, l + LIST_CAP, l + 2 * LIST_CAP, l + 3 * LIST_CAP,
+            Real* l = j.lists + 5ul * LIST_CAP * thread;
+            j.inter[thread] += j.t->walkGroup(*j.p, j.tl + g, gc, l, l + LIST_CAP, l + 2 * LIST_CAP, l + 3 * LIST_CAP, l + 4 * LIST_CAP,
                                                j.ax, j.ay, j.az, j.tau, j.tauNeed);
         };
         if (par) parallel.run(groups, run, &job);
@@ -251,9 +254,10 @@ private:
     // bodies in the inner loop: contiguous arrays and no reduction across
     // iterations, so compilers vectorize it (SSE/AVX natively, SIMD128 in
     // WebAssembly) without fast-math. Returns interactions computed.
-    double walkGroup(const Params<Real>& p, const uint* tlg, uint gc, Real* lx, Real* ly, Real* lz, Real* lm,
+    double walkGroup(const Params<Real>& p, const uint* tlg, uint gc, Real* lx, Real* ly, Real* lz, Real* lm, Real* lr,
                      Real* ax, Real* ay, Real* az, Real* tau, Real tauNeed) {
-        Real gx[MAX_GROUP], gy[MAX_GROUP], gz[MAX_GROUP], gm[MAX_GROUP], gvx[MAX_GROUP], gvy[MAX_GROUP], gvz[MAX_GROUP];
+        Real gx[MAX_GROUP], gy[MAX_GROUP], gz[MAX_GROUP], gm[MAX_GROUP], gvx[MAX_GROUP], gvy[MAX_GROUP], gvz[MAX_GROUP], gr[MAX_GROUP];
+        const bool sized = r && p.bodySoft > 0; // pairs of bodies with radii: their own softening
         uint gi[MAX_GROUP];
         Real gax[MAX_GROUP], gay[MAX_GROUP], gaz[MAX_GROUP], gtau[MAX_GROUP];
         const Real big = Real(1e30), invSqrt2 = Real(0.7071067811865476);
@@ -263,6 +267,7 @@ private:
             gi[k] = s;
             gx[k] = x[s]; gy[k] = y[s]; gz[k] = z[s]; gm[k] = m[s];
             gvx[k] = vx[s]; gvy[k] = vy[s]; gvz[k] = vz[s];
+            gr[k] = sized ? r[s] : 0;
         }
         Real bminx = gx[0], bmaxx = bminx, bminy = gy[0], bmaxy = bminy, bminz = gz[0], bmaxz = bminz, mmax = 0, vmax2 = 0;
         for (uint k = 0; k < gc; k++) {
@@ -282,7 +287,17 @@ private:
         // Adds the pull of list entries [0, L) on the group's bodies.
         auto flush = [&] {
             for (uint j = 0; j < L; j++) {
-                const Real sx = lx[j], sy = ly[j], sz = lz[j], sm = p.G * lm[j];
+                const Real sx = lx[j], sy = ly[j], sz = lz[j], sm = p.G * lm[j], sr = lr[j];
+                if (sized && sr > 0) { // a body with a size: pairs with sized members get their own softening
+                    for (uint k = 0; k < gc; k++) {
+                        const Real dx = sx - gx[k], dy = sy - gy[k], dz = sz - gz[k];
+                        const Real r2 = dx * dx + dy * dy + dz * dz + pairEps2(p, sr, gr[k]);
+                        const Real inv3 = r2 > 0 ? 1 / (r2 * sqrt_(r2)) : 0;
+                        const Real s = sm * inv3;
+                        gax[k] += dx * s; gay[k] += dy * s; gaz[k] += dz * s;
+                    }
+                    continue;
+                }
                 for (uint k = 0; k < gc; k++) {
                     const Real dx = sx - gx[k], dy = sy - gy[k], dz = sz - gz[k];
                     const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
@@ -309,7 +324,7 @@ private:
             const bool apart = nd.minx > bmaxx || nd.maxx < bminx || nd.miny > bmaxy || nd.maxy < bminy;
             if (apart && d2 > nd.crit * nd.crit) { // far from the whole group: one mass
                 if (L == LIST_CAP) flush();
-                lx[L] = nd.cx; ly[L] = nd.cy; lz[L] = nd.cz; lm[L] = nd.m; L++;
+                lx[L] = nd.cx; ly[L] = nd.cy; lz[L] = nd.cz; lm[L] = nd.m; lr[L] = 0; L++;
                 const Real dmin = sqrt_(d2) - nd.reach;
                 if (dmin > 0) {
                     const Real r = sqrt_(dmin * dmin + p.eps2);
@@ -320,8 +335,9 @@ private:
             } else if (nd.leaf) { // opened leaf: its bodies, with exact pair steps where they can matter
                 for (uint j = nd.first; j < nd.first + nd.count; j++) {
                     if (L == LIST_CAP) flush();
-                    lx[L] = x[j]; ly[L] = y[j]; lz[L] = z[j]; lm[L] = m[j]; L++;
+                    lx[L] = x[j]; ly[L] = y[j]; lz[L] = z[j]; lm[L] = m[j]; lr[L] = sized ? r[j] : 0; L++;
                     const Real sx = x[j], sy = y[j], sz = z[j], svx = vx[j], svy = vy[j], svz = vz[j], sm = m[j];
+                    const Real sr = sized ? r[j] : 0;
                     // Lower bound of j's pair step with any group member: distance to the
                     // group's box, the heaviest member, the fastest possible relative speed
                     // and the symmetrization (at most 1.5x shorter). The relaxed fly-by time
@@ -350,7 +366,8 @@ private:
 #endif
                     for (uint k = 0; k < gc; k++) {
                         const Real t = pairStepBranchless(p, sx - gx[k], sy - gy[k], sz - gz[k],
-                                                          svx - gvx[k], svy - gvy[k], svz - gvz[k], gm[k] + sm, gm[k] * sm);
+                                                          svx - gvx[k], svy - gvy[k], svz - gvz[k], gm[k] + sm, gm[k] * sm,
+                                                          pairEps2(p, sr, gr[k]));
                         const bool self = j == gi[k];
                         gtau[k] = (!self && t < gtau[k]) ? t : gtau[k];
                     }
@@ -397,9 +414,10 @@ private:
                     for (uint j = nd.first; j < nd.first + nd.count; j++) {
                         if (j == k) continue;
                         const Real ex = x[j] - px, ey = y[j] - py, ez = z[j] - pz;
-                        const Real r2 = ex * ex + ey * ey + ez * ez + p.eps2, inv = 1 / sqrt_(r2), s = p.G * m[j] * inv * inv * inv;
+                        const Real e2 = r && p.bodySoft > 0 ? pairEps2(p, r[k], r[j]) : p.eps2;
+                        const Real r2 = ex * ex + ey * ey + ez * ez + e2, inv = 1 / sqrt_(r2), s = p.G * m[j] * inv * inv * inv;
                         a0 += ex * s; a1 += ey * s; a2 += ez * s;
-                        const Real tp = pairStepRaw(p, ex, ey, ez, vx[j] - vx[k], vy[j] - vy[k], vz[j] - vz[k], m[k] + m[j], m[k] * m[j]);
+                        const Real tp = pairStepRaw(p, ex, ey, ez, vx[j] - vx[k], vy[j] - vy[k], vz[j] - vz[k], m[k] + m[j], m[k] * m[j], e2);
                         if (tp < t) t = tp;
                     }
                     inter += nd.count - (k >= nd.first && k < nd.first + nd.count);

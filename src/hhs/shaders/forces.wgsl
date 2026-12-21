@@ -20,7 +20,7 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
   let k = wid.x * (WG / PARTS) + lid.x / PARTS;
   let kk = min(k, n - 1u);
   let pi = slotF[4u * (off + kk) + 2u];
-  let vi = slotF[4u * (off + kk) + 3u].xyz;
+  let vi = slotF[4u * (off + kk) + 3u];
   let need = dtAt(lv.d);
   var a = vec3f(0.0);
   var tau = 1e30;
@@ -33,7 +33,7 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
     workgroupBarrier();
     let cnt = min(WG, n - t);
     for (var u = part; u < cnt; u += PARTS) {
-      pairTerm(pi, vi, tileP[u], tileV[u].xyz, t + u == k, need, &a, &tau);
+      pairTerm(pi, vi, tileP[u], tileV[u], t + u == k, need, &a, &tau);
     }
     workgroupBarrier();
   }

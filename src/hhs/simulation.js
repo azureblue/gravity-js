@@ -21,6 +21,7 @@
 import { loadWGSL } from '../wgsl.js';
 import { grownCapacity } from '../append.js';
 import { BarnesHutSimulation } from '../bh/simulation.js';
+import { radiusOf } from '../bodysoftening.js';
 
 const KERNELS = ['gather', 'forces', 'slow', 'kick', 'split_count', 'split_top', 'split_scatter', 'deep', 'publish'];
 // Level 0's tree (built with src/bh's kernels): 'auto' layouts, bound per kernel.
@@ -224,13 +225,14 @@ export class AdaptiveSimulation {
       tree_input: group('tree_input', [b.ctl, b.slotF, tb.posA, tb.velA, t.boundsBuffer, tb.flags], 1),
       tree_forces: group('tree_forces', [this.params, b.ctl, tb.nodes, tb.ranges, tb.posB, tb.velB, b.slotF]),
       tree_mask: group('tree_mask', [b.ctl, b.slotU, tb.posB, tb.velB, tb.flags, b.slotF], 1),
-      tree_slow: group('tree_slow', [this.params, b.ctl, tb.nodes, tb.ranges, tb.posB, b.slotU, b.slotF]),
+      tree_slow: group('tree_slow', [this.params, b.ctl, tb.nodes, tb.ranges, tb.posB, b.slotU, b.slotF, tb.velB]),
     };
   }
 
   // Writes bodies [first, first + k): state in doubles ({x, y, z, vx, vy, vz, m}
-  // arrays) and the drawing type per body.
-  writeBodies(first, state, types) {
+  // arrays), the drawing type per body and the radii (planets, stars, black holes;
+  // 0 for the rest: the per-body softening, physics.wgsl pairEps2).
+  writeBodies(first, state, types, radii) {
     const k = state.x.length;
     const raw = new ArrayBuffer(BODY_BYTES * k);
     const i32 = new Int32Array(raw), u32 = new Uint32Array(raw), f32 = new Float32Array(raw);
@@ -245,6 +247,7 @@ export class AdaptiveSimulation {
       put(0, state.x[i]); put(1, state.y[i]); put(2, state.z[i]);
       put(8, state.vx[i]); put(9, state.vy[i]); put(10, state.vz[i]);
       f32[o + 3] = state.m[i];
+      f32[o + 11] = radii[i]; // vHi.w
       draw[4 * i + 3] = types[i];
     }
     const q = this.device.queue;
@@ -267,11 +270,14 @@ export class AdaptiveSimulation {
   }
 
   // pos: (x, y, z, m), vel: (vx, vy, vz, type) Float32Arrays, or `state` in doubles.
-  load(pos, vel, { softening = 0.02, state = null } = {}) {
+  // units: the scenario's (the radii of real bodies come from their masses in solar masses).
+  load(pos, vel, { softening = 0.02, state = null, units } = {}) {
     state ??= floatState(pos, vel);
     const n = state.x.length;
+    this.units = units;
+    this.radii = radiiOf(pos, vel, n, units);
     this.allocate(grownCapacity(Math.max(n, 1)));
-    this.writeBodies(0, state, typesOf(vel, n));
+    this.writeBodies(0, state, typesOf(vel, n), this.radii);
     this.setCount(n);
     this.time = 0;
     this.scale = energyScale({ n, ...state }, softening);
@@ -284,7 +290,12 @@ export class AdaptiveSimulation {
     const k = pos.length / 4;
     const n = this.count;
     if (n + k > this.capacity) this.allocate(grownCapacity(n + k, this.capacity), n);
-    this.writeBodies(n, floatState(pos, vel), typesOf(vel, k));
+    const radii = radiiOf(pos, vel, k, this.units);
+    const all = new Float64Array(n + k);
+    all.set(this.radii.subarray(0, n));
+    all.set(radii, n);
+    this.radii = all;
+    this.writeBodies(n, floatState(pos, vel), typesOf(vel, k), radii);
     this.setCount(n + k);
     this.publishNow();
     const s = await this.readState();
@@ -293,7 +304,7 @@ export class AdaptiveSimulation {
 
   // Encodes `steps` base steps of dt (see the schedule above).
   // timestampWrites: for the step's compute pass (GPU timing), optional.
-  step(encoder, { dt, G = 1, softening = 0.02, eta = 0.02, energyAcc = 1e-6, maxDepth = 40, theta = 0.5, leafSize = 1, steps = 1, timestampWrites }) {
+  step(encoder, { dt, G = 1, softening = 0.02, bodySoftening = 0, eta = 0.02, energyAcc = 1e-6, maxDepth = 40, theta = 0.5, leafSize = 1, steps = 1, timestampWrites }) {
     if (this.count === 0) return;
     const n = this.count;
     const st = quantizeStep(dt);
@@ -302,7 +313,7 @@ export class AdaptiveSimulation {
     const useTree = levels >= 1 && n >= this.treeMin;
     // Level 0's start forces are those at the end of the last step if computed
     // the same way (and no body changed since: load and append clear the key).
-    const key = [n, st.dt, G, softening, eta, energyAcc, this.scale, theta, leafSize, depth, levels, useTree].join();
+    const key = [n, st.dt, G, softening, bodySoftening, eta, energyAcc, this.scale, theta, leafSize, depth, levels, useTree].join();
     const reuse = key === this.forcesKey;
     this.forcesKey = key;
     const buf = new ArrayBuffer(64);
@@ -320,6 +331,7 @@ export class AdaptiveSimulation {
     u[10] = levels;
     f[11] = 1 / Math.max(theta, 0.05);
     u[12] = leafSize;
+    f[13] = bodySoftening;
     this.device.queue.writeBuffer(this.params, 0, buf);
     if (useTree) this.tree.writeParams({ dt: st.dt, G, softening, theta, leafSize });
 
@@ -481,6 +493,12 @@ function floatState(pos, vel) {
     s.vx[i] = vel[4 * i]; s.vy[i] = vel[4 * i + 1]; s.vz[i] = vel[4 * i + 2];
   }
   return s;
+}
+
+function radiiOf(pos, vel, n, units) {
+  const r = new Float64Array(n);
+  if (pos && vel && units) for (let i = 0; i < n; i++) r[i] = radiusOf(pos, vel, i, units);
+  return r;
 }
 
 function typesOf(vel, n) {

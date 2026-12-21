@@ -13,6 +13,12 @@
 @group(0) @binding(6) var<storage, read_write> slotF: array<vec4f>;
 #include "tree.wgsl"
 
+// Sorted body q: its velocity, with its radius in w (velB.w holds its member index).
+fn sourceVel(q: u32) -> vec4f {
+  let v = velB[q];
+  return vec4f(v.xyz, slotF[4u * bitcast<u32>(v.w) + 3u].w);
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   let n = levelZeroCount();
@@ -21,8 +27,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   let leafBase = n - 1u;
   let pi = posB[j];
   let vb = velB[j];
-  let vi = vb.xyz;
   let k = bitcast<u32>(vb.w);
+  let vi = vec4f(vb.xyz, slotF[4u * k + 3u].w); // w: the radius (pairEps2)
   let need = P.dt;
   var a = vec3f(0.0);
   var tau = 1e30;
@@ -31,7 +37,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (node == END) { break; }
     if (node >= leafBase) {
       let q = node - leafBase;
-      pairTerm(pi, vi, posB[q], velB[q].xyz, q == j, need, &a, &tau);
+      pairTerm(pi, vi, posB[q], sourceVel(q), q == j, need, &a, &tau);
       node = escapeOf(node, n);
       continue;
     }
@@ -43,7 +49,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let off = bitcast<f32>(b.y);
     let crit = size * P.invTheta + off;
     if (d2 > crit * crit) {
-      a += pull(pi, c);
+      a += pull(pi, c, P.eps2);
       tau = min(tau, nodeStep(pi.w, c.w, d2, reachOf(size, off), need));
       node = b.w;
       continue;
@@ -51,7 +57,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let range = ranges[node];
     if (range.y - range.x < P.leafSize) {
       for (var q = range.x; q <= range.y; q++) {
-        pairTerm(pi, vi, posB[q], velB[q].xyz, q == j, need, &a, &tau);
+        pairTerm(pi, vi, posB[q], sourceVel(q), q == j, need, &a, &tau);
       }
       node = b.w;
       continue;

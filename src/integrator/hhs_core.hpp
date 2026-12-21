@@ -10,12 +10,17 @@ template <typename Real>
 struct Bodies {
     uint n;
     Real *x, *y, *z, *vx, *vy, *vz, *m;
+    // Physical radii of planets, stars and black holes, 0 for particles and debris (null:
+    // none anywhere). A pair of two bodies with radii is softened by the larger radius
+    // times Params::bodySoft, never less than eps2 (pairEps2).
+    Real* r = nullptr;
 };
 
 template <typename Real>
 struct Params {
     Real G = 1;
     Real eps2 = 0;      // Plummer softening squared
+    Real bodySoft = 0;  // pairs of bodies with radii (Bodies::r): softened by bodySoft x the larger radius (0: off)
     Real eta = 0.01;    // time step accuracy (0.01: error flat over 10^4 eccentric orbits; 0.03, HUAYNO's default, slowly drifts)
     uint maxDepth = 40; // deepest level (dt / 2^maxDepth); deeper pairs stay at this level
     Real theta = 0.5;   // tree opening angle
@@ -59,6 +64,16 @@ inline Parallel parallel;
 static inline double sqrt_(double v) { return __builtin_sqrt(v); }
 static inline float sqrt_(float v) { return __builtin_sqrtf(v); } // not through double
 
+// The softening² of a pair with radii ri and rj (Bodies::r; 0: not a body with a size):
+// eps2, or (bodySoft x the larger radius)² if both have a size and that is larger.
+// Branch-free (vectorizes).
+template <typename Real>
+static inline Real pairEps2(const Params<Real>& p, Real ri, Real rj) {
+    const Real e = p.bodySoft * (ri > rj ? ri : rj);
+    const Real e2 = e * e;
+    return (ri > 0 && rj > 0 && e2 > p.eps2) ? e2 : p.eps2;
+}
+
 // Time step of a pair with separation d, relative velocity dv and total mass
 // msum: the shorter of the free-fall time sqrt(r^3 / G msum) / sqrt(2) and the
 // fly-by time r / |dv| (relaxed for weak fly-bys, see below), time-symmetrized
@@ -71,10 +86,10 @@ static inline float sqrt_(float v) { return __builtin_sqrtf(v); } // not through
 //
 // With an energy budget, eta is the pair's own: min(eta, sqrt(budget r / (mi mj)))
 // (mprod = mi mj); where the budget is the limit, it grows like sqrt(r), which
-// adds r'/(2r) to the time scale's rate of change.
+// adds r'/(2r) to the time scale's rate of change. eps2: the pair's softening² (pairEps2).
 template <typename Real>
-static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum, Real mprod) {
-    const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
+static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum, Real mprod, Real eps2) {
+    const Real r2 = dx * dx + dy * dy + dz * dz + eps2;
     const Real r = sqrt_(r2);
     const Real mu = p.G * msum;
     const Real vdotr2 = (dvx * dx + dvy * dy + dvz * dz) / r2;
@@ -111,9 +126,9 @@ static Real pairStepRaw(const Params<Real>& p, Real dx, Real dy, Real dz, Real d
 // The same as pairStepRaw, written with selects instead of branches so that
 // loops over it vectorize. Callers mask out zero-distance pairs (self).
 template <typename Real>
-static inline Real pairStepBranchless(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum, Real mprod) {
+static inline Real pairStepBranchless(const Params<Real>& p, Real dx, Real dy, Real dz, Real dvx, Real dvy, Real dvz, Real msum, Real mprod, Real eps2) {
     const Real big = Real(1e30);
-    const Real r2 = dx * dx + dy * dy + dz * dz + p.eps2;
+    const Real r2 = dx * dx + dy * dy + dz * dz + eps2;
     const Real r = sqrt_(r2);
     const Real mu = p.G * msum;
     const bool massive = mu > 0;
@@ -147,7 +162,8 @@ static inline Real pairStepBranchless(const Params<Real>& p, Real dx, Real dy, R
 template <typename Real>
 static inline Real pairStep(const Bodies<Real>& b, const Params<Real>& p, uint i, uint j) {
     return pairStepRaw(p, b.x[j] - b.x[i], b.y[j] - b.y[i], b.z[j] - b.z[i],
-                       b.vx[j] - b.vx[i], b.vy[j] - b.vy[i], b.vz[j] - b.vz[i], b.m[i] + b.m[j], b.m[i] * b.m[j]);
+                       b.vx[j] - b.vx[i], b.vy[j] - b.vy[i], b.vz[j] - b.vz[i], b.m[i] + b.m[j], b.m[i] * b.m[j],
+                       b.r ? pairEps2(p, b.r[i], b.r[j]) : p.eps2);
 }
 
 } // namespace hhs

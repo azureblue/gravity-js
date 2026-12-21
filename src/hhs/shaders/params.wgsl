@@ -13,7 +13,7 @@ struct Params {
   topDepth: u32,   // the depth the deep kernel starts at
   invTheta: f32,   // level 0's tree: 1 / opening angle
   leafSize: u32,   // and its leaf buckets
-  _p0: u32,
+  bodySoft: f32,   // pairs of bodies with radii: softened by bodySoft x the larger radius (0: off)
   _p1: u32,
   _p2: u32,
 };

@@ -6,6 +6,7 @@
 
 var<workgroup> tileP: array<vec4f, WG>;
 var<workgroup> tileSlow: array<u32, WG>;
+var<workgroup> tileR: array<f32, WG>; // radii (pairEps2)
 var<workgroup> partA: array<vec3f, WG>;
 var<workgroup> levelN: u32;
 
@@ -19,18 +20,20 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
   let m = wid.x * (WG / PARTS) + lid.x / PARTS;
   let k = slotU[off + n + min(m, max(nf, 1u) - 1u)].z;
   let pi = slotF[4u * (off + k) + 2u];
+  let ri = slotF[4u * (off + k) + 3u].w;
   var a = vec3f(0.0);
   for (var t = 0u; t < n; t += WG) {
     let j = t + lid.x;
     if (j < n) {
       tileP[lid.x] = slotF[4u * (off + j) + 2u];
       tileSlow[lid.x] = select(0u, 1u, slotU[off + j].y == 0u);
+      tileR[lid.x] = slotF[4u * (off + j) + 3u].w;
     }
     workgroupBarrier();
     let cnt = min(WG, n - t);
     for (var u = part; u < cnt; u += PARTS) {
       if (tileSlow[u] == 0u) { continue; }
-      a += pull(pi, tileP[u]);
+      a += pull(pi, tileP[u], pairEps2(ri, tileR[u]));
     }
     workgroupBarrier();
   }

@@ -43,7 +43,7 @@ async function cpuRun(pos, vel, { dt, steps, softening, eta, energyAcc, chunk = 
   new Float32Array(memory.buffer, io + 16 * n, 4 * n).set(vel);
   e.load(0, n);
   const eps2 = Math.max(softening ** 2, 1e-12);
-  e.set_params(1, eps2, eta, theta, 40, treeMin, 32, 8, energyAcc);
+  e.set_params(1, eps2, eta, theta, 40, treeMin, 32, 8, energyAcc, 0);
   const E0 = e.energy(1, eps2);
   const t0 = performance.now();
   let deepest = 0;

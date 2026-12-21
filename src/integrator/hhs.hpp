@@ -56,7 +56,7 @@ template <typename State, typename Force = State>
 class Integrator {
 public:
     Integrator(Bodies<State>& bodies, const Params<State>& params, Arena& arena) : b(bodies), p(params), a(arena) {
-        pf.G = Force(p.G); pf.eps2 = Force(p.eps2); pf.eta = Force(p.eta); pf.theta = Force(p.theta);
+        pf.G = Force(p.G); pf.eps2 = Force(p.eps2); pf.eta = Force(p.eta); pf.theta = Force(p.theta); pf.bodySoft = Force(p.bodySoft);
         pf.maxDepth = p.maxDepth; pf.leafSize = p.leafSize; pf.treeMin = p.treeMin; pf.groupSize = p.groupSize;
         if (p.energyAcc > 0 && !(p.energyScale > 0)) p.energyScale = energyScale(b, p);
         p.budget = p.energyAcc > 0 ? p.energyAcc * p.energyScale : 0;
@@ -168,10 +168,11 @@ private:
                 if (!isFast[k]) continue;
                 State ax = 0, ay = 0, az = 0;
                 const State px = f.x[k], py = f.y[k], pz = f.z[k];
+                const State rk = f.r ? f.r[k] : 0;
                 for (uint q = 0; q < ns; q++) {
                     const uint l = slow[q];
                     const State dx = f.x[l] - px, dy = f.y[l] - py, dz = f.z[l] - pz;
-                    const State r2 = dx * dx + dy * dy + dz * dz + p.eps2;
+                    const State r2 = dx * dx + dy * dy + dz * dz + (f.r ? pairEps2(p, rk, f.r[l]) : p.eps2);
                     const State s = p.G * f.m[l] / (r2 * sqrt_(r2));
                     ax += dx * s; ay += dy * s; az += dz * s;
                 }
@@ -186,6 +187,7 @@ private:
     template <typename T>
     Bodies<T> gather(const uint* set, uint n) {
         Bodies<T> f{n, a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n), a.alloc<T>(n)};
+        if (b.r && p.bodySoft > 0) f.r = a.alloc<T>(n);
         const uint r = set[0];
         const State ox = b.x[r], oy = b.y[r], oz = b.z[r], ovx = b.vx[r], ovy = b.vy[r], ovz = b.vz[r];
         for (uint k = 0; k < n; k++) {
@@ -193,6 +195,7 @@ private:
             f.x[k] = T(b.x[i] - ox); f.y[k] = T(b.y[i] - oy); f.z[k] = T(b.z[i] - oz);
             f.vx[k] = T(b.vx[i] - ovx); f.vy[k] = T(b.vy[i] - ovy); f.vz[k] = T(b.vz[i] - ovz);
             f.m[k] = T(b.m[i]);
+            if (f.r) f.r[k] = T(b.r[i]);
         }
         return f;
     }
@@ -202,6 +205,37 @@ private:
     // up to rounding.
     template <typename T>
     static void direct(const Bodies<T>& f, const Params<T>& q, T* ax, T* ay, T* az, T* tau, T tauNeed) {
+        if (f.r) directSized(f, q, ax, ay, az, tau, tauNeed);
+        else directPlain(f, q, ax, ay, az, tau, tauNeed);
+    }
+
+    // With radii (pairs of bodies with a size: their own softening) or without (the
+    // loops unchanged).
+    template <typename T>
+    static void directSized(const Bodies<T>& f, const Params<T>& q, T* ax, T* ay, T* az, T* tau, T tauNeed) {
+        const uint n = f.n;
+        for (uint k = 0; k < n; k++) { ax[k] = ay[k] = az[k] = 0; tau[k] = T(1e30); }
+        for (uint l = 0; l < n; l++) {
+            const T sx = f.x[l], sy = f.y[l], sz = f.z[l], sm = f.m[l], gm = q.G * f.m[l], sr = f.r[l];
+            const T svx = f.vx[l], svy = f.vy[l], svz = f.vz[l];
+            for (uint k = 0; k < n; k++) {
+                const T dx = sx - f.x[k], dy = sy - f.y[k], dz = sz - f.z[k];
+                const T r2 = dx * dx + dy * dy + dz * dz + pairEps2(q, sr, f.r[k]);
+                const T inv3 = r2 > 0 ? 1 / (r2 * sqrt_(r2)) : 0;
+                const T s = gm * inv3;
+                ax[k] += dx * s; ay[k] += dy * s; az[k] += dz * s;
+            }
+            if (tauNeed > 0) {
+                for (uint k = 0; k < n; k++) {
+                    const T t = pairStepBranchless(q, sx - f.x[k], sy - f.y[k], sz - f.z[k], svx - f.vx[k], svy - f.vy[k], svz - f.vz[k], f.m[k] + sm, f.m[k] * sm, pairEps2(q, sr, f.r[k]));
+                    tau[k] = (k != l && t < tau[k]) ? t : tau[k];
+                }
+            }
+        }
+    }
+
+    template <typename T>
+    static void directPlain(const Bodies<T>& f, const Params<T>& q, T* ax, T* ay, T* az, T* tau, T tauNeed) {
         const uint n = f.n;
         for (uint k = 0; k < n; k++) { ax[k] = ay[k] = az[k] = 0; tau[k] = T(1e30); }
         for (uint l = 0; l < n; l++) {
@@ -216,7 +250,7 @@ private:
             }
             if (tauNeed > 0) {
                 for (uint k = 0; k < n; k++) {
-                    const T t = pairStepBranchless(q, sx - f.x[k], sy - f.y[k], sz - f.z[k], svx - f.vx[k], svy - f.vy[k], svz - f.vz[k], f.m[k] + sm, f.m[k] * sm);
+                    const T t = pairStepBranchless(q, sx - f.x[k], sy - f.y[k], sz - f.z[k], svx - f.vx[k], svy - f.vy[k], svz - f.vz[k], f.m[k] + sm, f.m[k] * sm, q.eps2);
                     tau[k] = (k != l && t < tau[k]) ? t : tau[k];
                 }
             }

@@ -4,6 +4,8 @@
 // Memory, after the module's static data:
 //   x y z vx vy vz m w   capacity floats each (w: the body type, carried along;
 //                        the integrator never reorders bodies)
+//   r                    capacity doubles: radii of planets, stars and black holes (0: none),
+//                        written by JS (radii()) for the per-body softening
 //   io                   2 x capacity x 4 floats: AoS positions (x, y, z, m)
 //                        and velocities (vx, vy, vz, type) in and out
 //   arena                the integrator's scratch memory, last, grown on demand
@@ -128,6 +130,7 @@ extern "C" float* setup(uint capacity) {
     B.x = carve<double>(at, capacity); B.y = carve<double>(at, capacity); B.z = carve<double>(at, capacity);
     B.vx = carve<double>(at, capacity); B.vy = carve<double>(at, capacity); B.vz = carve<double>(at, capacity);
     B.m = carve<double>(at, capacity); W = carve<double>(at, capacity);
+    B.r = carve<double>(at, capacity);
     IO = carve<float>(at, 8ul * capacity);
 #ifdef HHS_THREADS
     stacks = (char*)at; // helper stacks (thread 0, the integrator's worker, keeps the module's own)
@@ -138,13 +141,14 @@ extern "C" float* setup(uint capacity) {
     A.used = 0;
     A.grow = growArena;
     A.size = 0;
-    growArena(A, 1ul << 20); // start with 1 MiB of arena
+    growArena(A, 1ul << 20); // start with 1 MiB of arena (the memory now covers the arrays too)
+    for (uint i = 0; i < capacity; i++) B.r[i] = 0;
     return IO;
 }
 
 extern "C" void set_params(double G, double eps2, double eta, double theta, uint maxDepth, uint treeMin, uint groupSize, uint leafSize,
-                           double energyAcc) {
-    P.G = G; P.eps2 = eps2; P.eta = eta; P.theta = theta; P.energyAcc = energyAcc;
+                           double energyAcc, double bodySoft) {
+    P.G = G; P.eps2 = eps2; P.eta = eta; P.theta = theta; P.energyAcc = energyAcc; P.bodySoft = bodySoft;
     P.maxDepth = maxDepth; P.treeMin = treeMin; P.groupSize = groupSize; P.leafSize = leafSize;
 }
 
@@ -173,6 +177,9 @@ extern "C" void store() {
 
 extern "C" uint count() { return B.n; }
 
+// The radii array (capacity doubles): JS writes the radii of bodies it loads or adds.
+extern "C" double* radii() { return B.r; }
+
 // Total energy (kinetic + Plummer-softened potential), direct sums in double:
 // O(n^2), for small systems.
 extern "C" double energy(double G, double eps2) {
@@ -182,7 +189,7 @@ extern "C" double energy(double G, double eps2) {
         double p = 0;
         for (uint j = i + 1; j < B.n; j++) {
             const double dx = B.x[j] - B.x[i], dy = B.y[j] - B.y[i], dz = B.z[j] - B.z[i];
-            p += B.m[j] / __builtin_sqrt(dx * dx + dy * dy + dz * dz + eps2);
+            p += B.m[j] / __builtin_sqrt(dx * dx + dy * dy + dz * dz + hhs::pairEps2(P, B.r[i], B.r[j])); // P.eps2 = eps2 (set_params)
         }
         pot -= G * B.m[i] * p;
     }

@@ -39,13 +39,17 @@ const TIMER_STEP = 0, TIMER_RENDER = 1;
 const DEEP_SET = 256;
 const MAX_LEVELS = 4;
 
-function energy(s, G, eps2) {
+// radii, k: the per-body softening (pairs of bodies with radii: k x the larger one, at least eps).
+function energy(s, G, eps2, radii, k) {
   let K = 0, U = 0;
   for (let i = 0; i < s.n; i++) K += 0.5 * s.m[i] * (s.vx[i] ** 2 + s.vy[i] ** 2 + s.vz[i] ** 2);
   for (let i = 0; i < s.n; i++) {
-    const xi = s.x[i], yi = s.y[i], zi = s.z[i], mi = s.m[i];
+    const xi = s.x[i], yi = s.y[i], zi = s.z[i], mi = s.m[i], ri = radii?.[i] ?? 0;
     for (let j = i + 1; j < s.n; j++) {
-      U -= (G * mi * s.m[j]) / Math.sqrt((xi - s.x[j]) ** 2 + (yi - s.y[j]) ** 2 + (zi - s.z[j]) ** 2 + eps2);
+      let e2 = eps2;
+      const rj = radii?.[j] ?? 0;
+      if (ri > 0 && rj > 0) e2 = Math.max(eps2, (k * Math.max(ri, rj)) ** 2);
+      U -= (G * mi * s.m[j]) / Math.sqrt((xi - s.x[j]) ** 2 + (yi - s.y[j]) ** 2 + (zi - s.z[j]) ** 2 + e2);
     }
   }
   return K + U;
@@ -100,7 +104,7 @@ async function init() {
   selectValue($('count'), ui.count);
 
   const fmt = {
-    dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2),
+    dt: (v) => formatDuration(v, units), softening: (v) => formatLength(v, units), bodySoftening: (v) => (v > 0 ? `×${v.toFixed(2)}` : 'off'), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2),
     energyAcc: (v) => v.toExponential(0), budget: (v) => `${v} ms`,
     sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}`,
   };
@@ -121,7 +125,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['eta', 'energyAcc', 'dt', 'substeps', 'budget', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
+  const refresh = ['eta', 'energyAcc', 'dt', 'substeps', 'budget', 'theta', 'softening', 'bodySoftening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Statistics, energy and the number of dispatched levels ----------
@@ -146,7 +150,7 @@ async function init() {
       if (sim.count <= ui.energyMaxBodies && sim.count > 0) {
         const s = await sim.readState();
         if (gen !== generation || s.n !== sim.count) return;
-        E = energy(s, ui.G, Math.max(ui.softening ** 2, 1e-12));
+        E = energy(s, ui.G, Math.max(ui.softening ** 2, 1e-12), sim.radii, ui.bodySoftening);
         E0 ??= E;
       } else {
         E0 = E = null;
@@ -168,7 +172,7 @@ async function init() {
     }
     const data = generatePreset(ui.preset, ui.count, scenarioSeed(), { heavyOnly: false });
     sim.levels = ui.levels > 0 ? ui.levels : 2;
-    sim.load(data.pos, data.vel, { softening: ui.softening });
+    sim.load(data.pos, data.vel, { softening: ui.softening, units });
     renderer.bindSimulation(sim);
     massRef = data.massRef;
     speedScale = p.speedScale;
@@ -281,7 +285,7 @@ async function init() {
     const steps = ui.paused || sim.count === 0 ? 0 : stepsThisFrame();
     if (steps > 0) {
       sim.step(encoder, {
-        dt: ui.dt, G: ui.G, softening: ui.softening, eta: ui.eta, theta: ui.theta, leafSize: ui.leafSize,
+        dt: ui.dt, G: ui.G, softening: ui.softening, bodySoftening: ui.bodySoftening, eta: ui.eta, theta: ui.theta, leafSize: ui.leafSize,
         energyAcc: ui.energyAcc, maxDepth: ui.integrator === 'adaptive' ? ui.maxDepth : 0, steps,
         timestampWrites: timer.writes(2 * TIMER_STEP, 2 * TIMER_STEP + 1),
       });
