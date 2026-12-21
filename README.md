@@ -238,6 +238,7 @@ compute vs. render, using timestamp queries.
 - `src/cpu/`: C++ kernels (`nbody.cpp`, `bh.cpp`, shared `simd.hpp`) + Makefile, Web Workers, page scripts;
   `bh_shared.js` + `bh_shared_worker.js`: the shared-memory mode.
 - `serve.py`: static server with cross-origin isolation and no caching.
+- `docs/close-encounters.md`: why close passes eject bodies, how established codes handle it, options here.
 - `src/main.js`: UI, input, main loop.
 - `src/tools.js`: pan/zoom and the tools for adding bodies; `src/append.js`: growing GPU body buffers.
 
