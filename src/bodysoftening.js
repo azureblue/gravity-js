@@ -85,7 +85,6 @@ export class BodySoftening {
     u[7] = sources;
     u[8] = collisions ? 1 : 0;
     f[9] = debrisSize;
-    f[10] = Settings.physics.debrisPlanetMass;
     if (collisions) this.ensure(count);
     u[11] = this.hashSize || 1024;
     this.device.queue.writeBuffer(this.params, 0, this.data);
@@ -271,7 +270,6 @@ function mergeDebrisCpu(pos, vel, n, real, { debrisSize, units }) {
     if (!list) byAbsorber.set(a, (list = []));
     list.push(v);
   }
-  const planetMass = Settings.physics.debrisPlanetMass;
   let merged = 0;
   for (const [a, victims] of byAbsorber) {
     let m = pos[4 * a + 3];
@@ -292,7 +290,6 @@ function mergeDebrisCpu(pos, vel, n, real, { debrisSize, units }) {
       vel[4 * v + 3] = -1;
       merged++;
     }
-    if (kind === 1 && m * mUnit >= planetMass) kind = 2; // grown into a planet
     for (let c = 0; c < 3; c++) {
       pos[4 * a + c] = mx[c] / m;
       vel[4 * a + c] = mv[c] / m;

@@ -39,7 +39,7 @@ struct Params {
   sources: u32,
   merge: u32,      // 1: overlapping real bodies merge (and debris and particles, below)
   debrisScale: f32, // debris collision radius: this × its radius at rock density
-  planetMass: f32, // solar masses: merged debris this heavy becomes a planet
+  _planetMass: f32,
   hashSize: u32,   // cells of the debris hash grid (a power of 2)
 };
 
@@ -230,8 +230,9 @@ fn merge(@builtin(global_invocation_id) gid: vec3u) {
 // radius is debrisScale × its radius at rock density (a debris body stands for a swarm of
 // rocks: its collision size is a choice, not physics). Particles (a galaxy's stars, gas)
 // never coagulate. Merges follow the same rules as real bodies' (mass, momentum, center of
-// mass; a body whose absorber is itself absorbed waits a step); merged debris of planetMass
-// solar masses or more becomes a planet.
+// mass; a body whose absorber is itself absorbed waits a step). Merged debris stays debris,
+// however heavy: a planetesimal keeps its collision size (the renderer draws debris at that
+// size, and from 10× the typical mass on more and more like a planet).
 //   maxRadius  the largest debris radius (the grid's cell size), absorberOf = -1
 //   clearHeads empties the hash grid
 //   insert     debris goes into its cell's list
@@ -405,7 +406,6 @@ fn apply(@builtin(global_invocation_id) gid: vec3u) {
     vel[v] = vec4f(0.0, 0.0, 0.0, -1.0);
     atomicAdd(&counters.merged, 1u);
   }
-  if (kind == DEBRIS && m * params.massUnit >= params.planetMass) { kind = PLANET; } // grown into a planet
   pos[a] = vec4f(mx / m, m);
   vel[a] = vec4f(mv / m, f32(kind));
 }

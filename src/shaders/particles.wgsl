@@ -30,8 +30,8 @@ struct Camera {
   sizeScale: f32,     // exaggeration of physical radii (1 = true scale)
   massUnit: f32,      // solar masses per mass unit (the scenario's units, src/units.js)
   lengthUnit: f32,    // AU per length unit
-  planetMass: f32,    // solar masses: merged debris this heavy becomes a planet (debris grows into its look)
-  _p0: f32,
+  _planetMass: f32,
+  debrisSize: f32,    // debris is drawn at its collision radius: this × its radius at rock density
   _p1: f32,
   _p2: f32,
 };
@@ -109,13 +109,13 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
   var color: vec3f;
   switch kind {
     case DEBRIS: {
-      // a speck; merged debris grows into the planet it becomes (at planetMass) over the last
-      // factor 100 in mass: size, color and shape, so nothing jumps when it turns into one
-      grown = clamp(log2(mSun / cam.planetMass) / 6.643856 + 1.0, 0.0, 1.0);
+      // drawn at its collision size (body_softening.wgsl: debrisSize × its radius at rock density),
+      // so debris that touches looks it; at least a speck. Merged debris looks more and more like a
+      // planet (a planetesimal: color and a disk) from 10× the scenario's typical mass to 1000×.
+      grown = clamp((log2(m / cam.massRef) - 3.321928) / 6.643856, 0.0, 1.0);
       grown = grown * grown * (3.0 - 2.0 * grown);
-      let r = bodyRadiusAU(PLANET, mSun);
-      worldR = r * toWorld * grown;
-      minPx = mix(cam.minPixels * 0.7, minRadiusPx(r), grown);
+      worldR = cam.debrisSize * 3.617e-3 * pow(mSun, 1.0 / 3.0) * toWorld;
+      minPx = cam.minPixels * mix(0.7, 1.4, grown);
       color = mix(vec3f(0.62, 0.55, 0.48) * (0.6 * cam.brightness), planetColor(mSun, ii) * 1.4, grown);
     }
     case PLANET: {

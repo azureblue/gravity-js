@@ -72,8 +72,9 @@ same pass as the per-body softening (GPU), in JavaScript (CPU pages) and in the 
   body's own) is swallowed by the heaviest such.
 - **Coagulation:** debris touching heavier debris is absorbed by the heaviest it touches. A debris body's
   collision radius is "Debris size ×" (`physics.debrisSize`, 100 by default) times its radius at rock density:
-  it stands for a swarm of rocks, and at ×1 they would almost never meet. Merged debris of
-  `physics.debrisPlanetMass` (1e-7 Suns) or more becomes a planet: the dust disk grows planetesimals.
+  it stands for a swarm of rocks, and at ×1 they would almost never meet. Debris is drawn at that size, so
+  what touches looks it. Merged debris stays debris (a planetesimal keeps its collision size, far larger than
+  a planet's radius) and is drawn more and more like a planet from 10× the scenario's typical mass to 1000×.
 - Particles (a galaxy's stars) never merge with each other.
 - On the GPU a hash grid finds the touching debris (cells 4 × the largest debris radius, a linked list per
   cell built with atomics; `src/shaders/body_softening.wgsl`), whatever the solver, so particle-mesh has it

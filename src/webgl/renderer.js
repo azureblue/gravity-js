@@ -15,7 +15,7 @@ uniform sampler2D velTex;
 uniform mat4 viewProj;
 uniform vec2 projScale;
 uniform vec2 viewport;
-uniform float radius, minPixels, brightness, speedScale, massRef, sizeScale, massUnit, lengthUnit, planetMass;
+uniform float radius, minPixels, brightness, speedScale, massRef, sizeScale, massUnit, lengthUnit, debrisSize;
 out vec2 uv;
 out vec3 color;
 flat out int kind;
@@ -65,12 +65,11 @@ void main() {
   float toWorld = sizeScale / lengthUnit;
   float worldR = radius, minPx = minPixels, extent = 1.0;
   grown = 0.0;
-  if (kind == 1) { // debris: a speck, growing into the planet it becomes (particles.wgsl)
-    grown = clamp(log2(mSun / planetMass) / 6.643856 + 1.0, 0.0, 1.0);
+  if (kind == 1) { // debris: at its collision size, looking more like a planet as it grows (particles.wgsl)
+    grown = clamp((log2(m / massRef) - 3.321928) / 6.643856, 0.0, 1.0); // 10× to 1000× the typical mass
     grown = grown * grown * (3.0 - 2.0 * grown);
-    float r = EARTH_RADIUS * planetRadius(mSun / EARTH_MASS);
-    worldR = r * toWorld * grown;
-    minPx = mix(minPixels * 0.7, minRadiusPx(r), grown);
+    worldR = debrisSize * 3.617e-3 * pow(mSun, 1.0 / 3.0) * toWorld;
+    minPx = minPixels * mix(0.7, 1.4, grown);
     color = mix(vec3(0.62, 0.55, 0.48) * (0.6 * brightness), planetColor(mSun, uint(ii)) * 1.4, grown);
   } else if (kind == 2) { // planet
     float r = EARTH_RADIUS * planetRadius(mSun / EARTH_MASS);
@@ -226,7 +225,7 @@ export class WebGLRenderer {
       gl.uniform1f(u.sizeScale, opts.sizeScale ?? 1);
       gl.uniform1f(u.massUnit, opts.units?.mass ?? 1);
       gl.uniform1f(u.lengthUnit, opts.units?.lengthAU ?? 1);
-      gl.uniform1f(u.planetMass, Settings.physics.debrisPlanetMass);
+      gl.uniform1f(u.debrisSize, opts.debrisSize ?? Settings.physics.debrisSize);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, sim.count);
     }
     gl.disable(gl.BLEND);

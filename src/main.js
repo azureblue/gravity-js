@@ -299,6 +299,7 @@ async function init() {
       speedScale,
       massRef,
       sizeScale: ui.sizeScale,
+      debrisSize: ui.debrisSize,
       units,
       trails: ui.trails,
       trailFade: ui.trailFade,

@@ -130,7 +130,7 @@ export class Renderer {
     d[25] = opts.sizeScale ?? 1; // exaggeration of physical radii (planets, stars, black holes)
     d[26] = opts.units?.mass ?? 1; // solar masses per mass unit
     d[27] = opts.units?.lengthAU ?? 1; // AU per length unit
-    d[28] = Settings.physics.debrisPlanetMass; // debris grows into a planet's look toward this mass
+    d[29] = opts.debrisSize ?? Settings.physics.debrisSize; // debris is drawn at its collision size
     this.device.queue.writeBuffer(this.cameraBuffer, 0, d);
 
     const keep = opts.trails && !this.clearNextFrame;

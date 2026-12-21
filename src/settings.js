@@ -88,8 +88,6 @@ export const Settings = {
         // A debris body's collision radius is this × its radius at rock density (it stands for a swarm of rocks;
         // at ×1 they would almost never meet). Particles only merge into planets, stars and black holes.
         debrisSize: 100,
-        // solar masses: merged debris this heavy becomes a planet (1e-7: about 3 Moons)
-        debrisPlanetMass: 1e-7,
     },
 
     display: {
