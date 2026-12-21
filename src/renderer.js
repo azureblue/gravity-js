@@ -1,4 +1,5 @@
 import { loadWGSL } from './wgsl.js';
+import { Settings } from './settings.js';
 
 const HDR_FORMAT = 'rgba16float';
 
@@ -60,10 +61,10 @@ export class Renderer {
     });
 
     this.cameraBuffer = device.createBuffer({
-      size: 112,
+      size: 128,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this.cameraData = new Float32Array(28);
+    this.cameraData = new Float32Array(32);
 
     this.exposureBuffer = device.createBuffer({
       size: 16,
@@ -129,6 +130,7 @@ export class Renderer {
     d[25] = opts.sizeScale ?? 1; // exaggeration of physical radii (planets, stars, black holes)
     d[26] = opts.units?.mass ?? 1; // solar masses per mass unit
     d[27] = opts.units?.lengthAU ?? 1; // AU per length unit
+    d[28] = Settings.physics.debrisPlanetMass; // debris grows into a planet's look toward this mass
     this.device.queue.writeBuffer(this.cameraBuffer, 0, d);
 
     const keep = opts.trails && !this.clearNextFrame;

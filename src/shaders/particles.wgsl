@@ -30,6 +30,10 @@ struct Camera {
   sizeScale: f32,     // exaggeration of physical radii (1 = true scale)
   massUnit: f32,      // solar masses per mass unit (the scenario's units, src/units.js)
   lengthUnit: f32,    // AU per length unit
+  planetMass: f32,    // solar masses: merged debris this heavy becomes a planet (debris grows into its look)
+  _p0: f32,
+  _p1: f32,
+  _p2: f32,
 };
 
 #include "bodies.wgsl"
@@ -45,6 +49,7 @@ struct VSOut {
   @location(0) uv: vec2f,      // 1 = body radius (the quad may extend further for glows)
   @location(1) color: vec3f,
   @location(2) @interpolate(flat) kind: u32,
+  @location(3) @interpolate(flat) grown: f32, // debris: 0 a speck .. 1 a planet (drawn as one)
 };
 
 fn palette(t: f32) -> vec3f {
@@ -100,12 +105,18 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
   var worldR = cam.radius;        // physical (scaled) radius
   var minPx = cam.minPixels;      // smallest on-screen radius
   var extent = 1.0;               // quad size relative to the body radius (glows)
+  var grown = 0.0;
   var color: vec3f;
   switch kind {
     case DEBRIS: {
-      worldR = 0.0;
-      minPx = cam.minPixels * 0.7;
-      color = vec3f(0.62, 0.55, 0.48) * (0.6 * cam.brightness);
+      // a speck; merged debris grows into the planet it becomes (at planetMass) over the last
+      // factor 100 in mass: size, color and shape, so nothing jumps when it turns into one
+      grown = clamp(log2(mSun / cam.planetMass) / 6.643856 + 1.0, 0.0, 1.0);
+      grown = grown * grown * (3.0 - 2.0 * grown);
+      let r = bodyRadiusAU(PLANET, mSun);
+      worldR = r * toWorld * grown;
+      minPx = mix(cam.minPixels * 0.7, minRadiusPx(r), grown);
+      color = mix(vec3f(0.62, 0.55, 0.48) * (0.6 * cam.brightness), planetColor(mSun, ii) * 1.4, grown);
     }
     case PLANET: {
       let r = bodyRadiusAU(PLANET, mSun);
@@ -149,6 +160,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
   out.uv = corner * extent;
   out.color = color;
   out.kind = kind;
+  out.grown = grown;
   return out;
 }
 
@@ -165,6 +177,13 @@ fn fs(in: VSOut) -> @location(0) vec4f {
       let edge = 1.0 - smoothstep(0.85, 1.0, r);
       let limb = 0.55 + 0.45 * sqrt(saturate(1.0 - r2));
       c = in.color * (edge * limb);
+    }
+    case DEBRIS: {
+      // a soft speck turning into a planet's disk as it grows
+      let a = saturate(1.0 - r2);
+      let edge = 1.0 - smoothstep(0.85, 1.0, r);
+      let limb = 0.55 + 0.45 * sqrt(saturate(1.0 - r2));
+      c = in.color * mix(a * a * a, edge * limb, in.grown);
     }
     case STAR: {
       // Bright disk plus a glow out to 3 radii.

@@ -1,4 +1,5 @@
 import { program, FULLSCREEN_VS, W } from './simulation.js';
+import { Settings } from '../settings.js';
 
 // The WebGPU renderer (src/renderer.js, shaders/particles.wgsl) in WebGL2: bodies as
 // instanced quads drawn additively into an HDR (half-float) texture, optional fading
@@ -14,10 +15,11 @@ uniform sampler2D velTex;
 uniform mat4 viewProj;
 uniform vec2 projScale;
 uniform vec2 viewport;
-uniform float radius, minPixels, brightness, speedScale, massRef, sizeScale, massUnit, lengthUnit;
+uniform float radius, minPixels, brightness, speedScale, massRef, sizeScale, massUnit, lengthUnit, planetMass;
 out vec2 uv;
 out vec3 color;
 flat out int kind;
+flat out float grown;
 
 const float EARTH_MASS = 3.0035e-6;
 const float EARTH_RADIUS = 4.2635e-5;
@@ -62,10 +64,14 @@ void main() {
   float mSun = m * massUnit;
   float toWorld = sizeScale / lengthUnit;
   float worldR = radius, minPx = minPixels, extent = 1.0;
-  if (kind == 1) { // debris
-    worldR = 0.0;
-    minPx = minPixels * 0.7;
-    color = vec3(0.62, 0.55, 0.48) * (0.6 * brightness);
+  grown = 0.0;
+  if (kind == 1) { // debris: a speck, growing into the planet it becomes (particles.wgsl)
+    grown = clamp(log2(mSun / planetMass) / 6.643856 + 1.0, 0.0, 1.0);
+    grown = grown * grown * (3.0 - 2.0 * grown);
+    float r = EARTH_RADIUS * planetRadius(mSun / EARTH_MASS);
+    worldR = r * toWorld * grown;
+    minPx = mix(minPixels * 0.7, minRadiusPx(r), grown);
+    color = mix(vec3(0.62, 0.55, 0.48) * (0.6 * brightness), planetColor(mSun, uint(ii)) * 1.4, grown);
   } else if (kind == 2) { // planet
     float r = EARTH_RADIUS * planetRadius(mSun / EARTH_MASS);
     worldR = r * toWorld;
@@ -103,6 +109,7 @@ precision highp float;
 in vec2 uv;
 in vec3 color;
 flat in int kind;
+flat in float grown;
 out vec4 outColor;
 const float HOLE_EXTENT = 2.2;
 void main() {
@@ -112,6 +119,11 @@ void main() {
     float edge = 1.0 - smoothstep(0.85, 1.0, r);
     float limb = 0.55 + 0.45 * sqrt(clamp(1.0 - r2, 0.0, 1.0));
     c = color * (edge * limb);
+  } else if (kind == 1) {
+    float a = clamp(1.0 - r2, 0.0, 1.0);
+    float edge = 1.0 - smoothstep(0.85, 1.0, r);
+    float limb = 0.55 + 0.45 * sqrt(clamp(1.0 - r2, 0.0, 1.0));
+    c = color * mix(a * a * a, edge * limb, grown);
   } else if (kind == 3) {
     float core = 1.0 - smoothstep(0.8, 1.0, r);
     float glow = exp(-1.6 * r2) * clamp(1.0 - r / 3.0, 0.0, 1.0);
@@ -214,6 +226,7 @@ export class WebGLRenderer {
       gl.uniform1f(u.sizeScale, opts.sizeScale ?? 1);
       gl.uniform1f(u.massUnit, opts.units?.mass ?? 1);
       gl.uniform1f(u.lengthUnit, opts.units?.lengthAU ?? 1);
+      gl.uniform1f(u.planetMass, Settings.physics.debrisPlanetMass);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, sim.count);
     }
     gl.disable(gl.BLEND);
