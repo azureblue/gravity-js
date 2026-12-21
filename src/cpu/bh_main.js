@@ -9,6 +9,7 @@
 import { Renderer } from '../renderer.js';
 import { Camera2D } from '../camera2d.js';
 import { PRESETS, generatePreset } from '../presets.js';
+import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '../settings.js';
 import { Toolset } from '../tools.js';
 import { grownCapacity } from '../append.js';
 import { SharedEngine } from './bh_shared.js';
@@ -74,30 +75,18 @@ async function init() {
     (shared ? 'shared memory' : 'copy mode (run serve.py for shared memory)');
 
   // ---------- UI state ----------
-  const ui = {
-    preset: 'galaxy',
-    count: 65536,
-    theta: 0.8,
-    threads: cores,
-    dt: 0.001,
-    substeps: 4,
-    softening: 0.02,
-    G: 1,
-    brightness: 1,
-    size: 1.5,
-    sizeExp: 0, // Size ×: 10^sizeExp
-    trails: false,
-    trailFade: 0.9,
-    paused: false,
-  };
+  const ui = pageSettings('cpuBarnesHut');
+  ui.threads = threadCount(ui.threads, cores);
   let massRef = 1;
   let speedScale = 1;
 
   const presetSel = $('preset');
   for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
+  presetSel.value = ui.preset;
+  selectValue($('count'), ui.count);
   for (let t = 1; t <= cores; t++) $('threads').add(new Option(String(t), String(t), false, t === ui.threads));
 
-  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), theta: (v) => v.toFixed(2) , sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -115,7 +104,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Simulation state (CPU side) ----------
@@ -245,7 +234,7 @@ async function init() {
       camera.set(p.view);
       refreshAll();
     }
-    const data = generatePreset(ui.preset, ui.count, (Math.random() * 2 ** 31) | 0, { heavyOnly: false });
+    const data = generatePreset(ui.preset, ui.count, scenarioSeed(), { heavyOnly: false });
     n = ui.count;
     pos = data.pos;
     vel = data.vel;
@@ -399,6 +388,11 @@ async function init() {
   if (!shared) createWorkers(ui.threads);
   await reset();
   setTrails(ui.trails);
+  setPaused(ui.paused);
+  if (!ui.panels) {
+    $('panel').classList.add('hidden');
+    tools.toggleHidden();
+  }
 
   const statsEl = $('stats');
   let frames = 0;
@@ -424,12 +418,12 @@ async function init() {
     }
     const encoder = device.createCommandEncoder();
     renderer.render(encoder, view, camera, {
-      radius: 0.0025 * ui.size,
+      radius: ui.pointRadius * ui.size,
       minPixels: ui.size * dpr,
-      brightness: 0.35 * ui.brightness * Math.sqrt(16384 / n),
+      brightness: ui.exposure * ui.brightness * Math.sqrt(ui.exposureBodies / n),
       speedScale,
       massRef,
-      sizeScale: 10 ** ui.sizeExp,
+      sizeScale: ui.sizeScale,
       trails: ui.trails,
       trailFade: ui.trailFade,
     });

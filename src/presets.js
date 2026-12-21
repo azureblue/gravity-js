@@ -1,3 +1,5 @@
+import { Settings } from './settings.js';
+
 // Body types (stored in vel.w; every solver carries it along untouched). They
 // only change how a body is drawn (see src/shaders/particles.wgsl).
 export const TYPE = { particle: 0, debris: 1, planet: 2, star: 3, hole: 4 };
@@ -145,13 +147,10 @@ function keplerToState({ a, e, L, peri }, mu) {
   return [r * c, r * s, vr * c - vt * s, vr * s + vt * c];
 }
 
+// Each scenario's dt, softening, view, colors and η are in settings.js (Settings.scenarios).
 export const PRESETS = {
   galaxy: {
     name: 'Spiral galaxy',
-    view: { cx: 0, cy: 0, halfHeight: 1.3 },
-    dt: 0.001,
-    softening: 0.02,
-    speedScale: 3.0,
     generate(n, rand, gauss, { heavyOnly }) {
       const b = new Bodies(n);
       addGalaxy(b, n, rand, gauss, { Mcore: 1, Mdisk: 1, eps: this.softening, heavyOnly });
@@ -161,10 +160,6 @@ export const PRESETS = {
 
   collision: {
     name: 'Galaxy collision',
-    view: { cx: 0, cy: 0, halfHeight: 3.2 },
-    dt: 0.002,
-    softening: 0.02,
-    speedScale: 1.6,
     generate(n, rand, gauss, { heavyOnly }) {
       const b = new Bodies(n);
       const half = n >> 1;
@@ -179,10 +174,6 @@ export const PRESETS = {
 
   protoplanetary: {
     name: 'Star + planets + dust',
-    view: { cx: 0, cy: 0, halfHeight: 2.4 },
-    dt: 0.001,
-    softening: 0.005,
-    speedScale: 1.7,
     generate(n, rand, gauss) {
       const b = new Bodies(n);
       const eps = this.softening;
@@ -215,12 +206,7 @@ export const PRESETS = {
   solar: {
     name: 'Solar system',
     // Units: AU, solar masses, G = 1, so one time unit is 1/(2π) year (~58 days).
-    view: { cx: 0, cy: 0, halfHeight: 6 },
-    dt: 0.002, // ~0.12 days: ~230 steps per lunar orbit
-    softening: 1e-5, // ~1500 km
-    speedScale: 1.2,
     timeUnit: { name: 'yr', scale: 1 / (2 * Math.PI) },
-    heavyOnly: true, // the belts barely weigh anything: all-pairs page uses N × heavy
     generate(n, rand, gauss) {
       const b = new Bodies(n);
       b.add(0, 0, 0, 1, 0, 0, 0, TYPE.star);
@@ -251,10 +237,6 @@ export const PRESETS = {
 
   collapse: {
     name: 'Cold collapse (rotating disk)',
-    view: { cx: 0, cy: 0, halfHeight: 1.3 },
-    dt: 0.001,
-    softening: 0.02,
-    speedScale: 2.0,
     // No heavy bodies: "heavy only" mode falls back to all pairs.
     generate(n, rand) {
       const b = new Bodies(n);
@@ -270,6 +252,11 @@ export const PRESETS = {
     },
   },
 };
+
+for (const [key, preset] of Object.entries(PRESETS)) {
+  const s = Settings.scenarios[key];
+  Object.assign(preset, s, { heavyOnly: !!s.heavyOnly, view: { cx: 0, cy: 0, halfHeight: s.halfHeight } });
+}
 
 export function generatePreset(key, n, seed = 1, opts = { heavyOnly: false }) {
   const rand = mulberry32(seed);

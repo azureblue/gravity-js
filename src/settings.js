@@ -1,0 +1,309 @@
+/**
+ * All tunable settings in one place. Plain data only (JSON-compatible). The panels start from these values and change
+ * the page's copy while it runs; this object stays as loaded.
+ *
+ * Any value can be overridden with a URL parameter named by its path, applied when this module is first imported:
+ *   cpu-hhs.html?scenario.preset=solar&scenario.seed=7&cpuAdaptive.threads=4&display.trails=true
+ *   bh.html?barnesHut.theta=0.5&scenarios.galaxy.dt=0.0005&tools.tool=galaxy
+ * The text is read as the type of the default value: a number (1e-6 works), true/false or a string (quotes optional).
+ * Unknown paths and values that don't fit are reported in the console and ignored.
+ *
+ * Masses are in solar masses, G = 1 (see presets.js).
+ */
+export const Settings = {
+    scenario: {
+        // the scenario a page starts with: galaxy, collision, protoplanetary, solar, collapse (presets.js)
+        preset: "galaxy",
+        // seed of the generated bodies: the same seed gives the same bodies (on every page, at the same count);
+        // 0: a new random seed on every reset
+        seed: 0,
+        // start paused (Space resumes)
+        paused: false,
+    },
+
+    // Per scenario: the values a page switches to when the scenario is chosen (presets.js has the bodies).
+    scenarios: {
+        galaxy: {
+            // time step; the slider starts here
+            dt: 0.001,
+            // Plummer softening length; the slider starts here
+            softening: 0.02,
+            // half the height of the view at the start (F fits it again), world units
+            halfHeight: 1.3,
+            // the speed that is drawn as the hottest color
+            speedScale: 3.0,
+            // adaptive page: η, each pair's step as a fraction of its free-fall or fly-by time
+            eta: 0.05,
+        },
+        collision: { dt: 0.002, softening: 0.02, halfHeight: 3.2, speedScale: 1.6, eta: 0.05 },
+        protoplanetary: { dt: 0.001, softening: 0.005, halfHeight: 2.4, speedScale: 1.7, eta: 0.02 },
+        // AU, solar masses: one time unit is 1/(2π) year; dt 0.002 is ~0.12 days, ~230 steps per lunar orbit;
+        // softening 1e-5 AU is ~1500 km
+        solar: {
+            dt: 0.002, softening: 1e-5, halfHeight: 6, speedScale: 1.2, eta: 0.01,
+            // the all-pairs page starts in "heavy only" mode: the belts barely weigh anything
+            heavyOnly: true,
+        },
+        collapse: { dt: 0.001, softening: 0.02, halfHeight: 1.3, speedScale: 2.0, eta: 0.05 },
+    },
+
+    physics: {
+        // gravitational constant; the slider starts here (the scenarios are made for 1)
+        G: 1,
+    },
+
+    display: {
+        // multiplies the brightness of every body
+        brightness: 1,
+        // point size: bodies are drawn this many times pointRadius (world units) and at least this many pixels
+        size: 1.5,
+        // physical radii of planets, stars and black holes are multiplied by this (1: true scale), see particles.wgsl
+        sizeScale: 1,
+        // keep the previous frames, fading
+        trails: false,
+        // the share of a trail kept per frame
+        trailFade: 0.9,
+        // world units per point size
+        pointRadius: 0.0025,
+        // brightness of one body at exposureBodies bodies: the image keeps about the same brightness at any count
+        // (it goes with 1/√n)
+        exposure: 0.35,
+        exposureBodies: 16384,
+        // the panels (H toggles them)
+        panels: true,
+    },
+
+    // The tools panel (tools.js): the tool selected at the start and each tool's starting values.
+    tools: {
+        // navigate, body, brush, galaxy
+        tool: "navigate",
+        body: {
+            // a body preset by name (Earth, Jupiter, Sun, ...; see tools.js) or "" for type and mass below
+            like: "",
+            // star, planet, hole, debris, particle: only how it is drawn
+            type: "star",
+            mass: 0.1,
+            // speed per world unit of drag
+            velScale: 1,
+        },
+        brush: {
+            type: "particle",
+            // world units
+            radius: 0.1,
+            // bodies per second while dragging
+            rate: 500,
+            mass: 1e-5,
+            // still, stroke (thrown along the stroke), swirl (around the brush)
+            mode: "stroke",
+            // stroke: × mouse speed; swirl: tangential speed at the brush edge
+            amount: 1,
+            // random velocity added to every body
+            jitter: 0.02,
+        },
+        galaxy: {
+            count: 2000,
+            radius: 0.4,
+            coreMass: 0.4,
+            diskMass: 0.1,
+            // 1: counter-clockwise, -1: clockwise
+            spin: 1,
+            velScale: 1,
+        },
+    },
+
+    // index.html: WebGPU all pairs
+    allPairs: {
+        count: 16384,
+        // steps per frame (with autoSteps: at most)
+        substeps: 4,
+        // autoSteps: as many steps per frame as fit in this many ms of GPU time
+        budget: 10,
+        autoSteps: true,
+        // the kernel: "auto" (timed on this GPU) or workgroup size × bodies per thread, e.g. "256x1"
+        kernel: "auto",
+    },
+
+    // bh.html: WebGPU Barnes–Hut
+    barnesHut: {
+        count: 32768,
+        substeps: 4,
+        budget: 10,
+        autoSteps: true,
+        // opening angle
+        theta: 0.8,
+        // auto, ropes, stack, group
+        traversal: "auto",
+    },
+
+    // pm.html: WebGPU particle-mesh
+    particleMesh: {
+        count: 262144,
+        // cells per side: 256, 512, 1024
+        grid: 512,
+        substeps: 4,
+        budget: 10,
+        autoSteps: true,
+        // the grid covers a square this many times the scenario's view height
+        boxScale: 1.6,
+    },
+
+    // treepm.html: WebGPU TreePM
+    treePm: {
+        count: 65536,
+        // cells per side of the long-range grid: 128, 256, 512
+        grid: 256,
+        substeps: 4,
+        budget: 10,
+        autoSteps: true,
+        // opening angle of the short-range walk
+        theta: 0.8,
+        boxScale: 1.6,
+    },
+
+    // cpu.html: WebAssembly all pairs
+    cpuAllPairs: {
+        count: 4096,
+        // workers; 0: one per logical core
+        threads: 0,
+        // steps per frame, at most
+        substeps: 4,
+    },
+
+    // cpu-bh.html: WebAssembly Barnes–Hut
+    cpuBarnesHut: {
+        count: 65536,
+        threads: 0,
+        substeps: 4,
+        theta: 0.8,
+    },
+
+    // cpu-hhs.html: the adaptive (hierarchical) integrator in WebAssembly, src/integrator/hhs.hpp
+    cpuAdaptive: {
+        count: 16384,
+        // threads of the tree walks; 0: one per logical core (1 without cross-origin isolation)
+        threads: 0,
+        // adaptive or fixed
+        integrator: "adaptive",
+        // energy budget ε: a pair's steps are refined until its energy error stays below ε × G·M²/R (0: off)
+        energyAcc: 1e-6,
+        // opening angle of the trees
+        theta: 0.5,
+        // base steps per frame, at most
+        substeps: 2,
+        // deepest step level: the smallest step is dt / 2^maxDepth
+        maxDepth: 40,
+        // sets of at least this many bodies use a tree, smaller ones direct sums
+        treeMin: 64,
+        // bodies per tree walk (one walk serves a group of nearby bodies)
+        groupSize: 32,
+        // bodies per tree leaf
+        leafSize: 8,
+        // ms of stepping per request to the worker
+        frameBudget: 30,
+        // the energy drift is shown up to this many bodies (it is an O(n²) sum)
+        energyMaxBodies: 4096,
+    },
+};
+
+/**
+ * A page's settings as one flat object (its panel state): the scenario, physics, display and the page's own group.
+ * dt, softening and η start from the scenario's.
+ * @param {string} page a group of Settings: allPairs, barnesHut, ...
+ */
+export function pageSettings(page) {
+    const { preset, paused } = Settings.scenario;
+    const scenario = Settings.scenarios[preset];
+    return {
+        preset,
+        dt: scenario.dt,
+        softening: scenario.softening,
+        eta: scenario.eta,
+        ...Settings.physics,
+        ...Settings.display,
+        ...Settings[page],
+        paused,
+    };
+}
+
+/** threads: 0 means one per logical core */
+export function threadCount(threads, cores) {
+    return threads > 0 ? Math.min(threads, cores) : cores;
+}
+
+/** a new seed for the scenario's bodies: Settings.scenario.seed, or a random one if that is 0 */
+export function scenarioSeed() {
+    return Settings.scenario.seed || (Math.random() * 2 ** 31) | 0;
+}
+
+/**
+ * Shows a value in a select; an option is added if it has none with this value (a count from a URL parameter, say).
+ * @param {HTMLSelectElement} select
+ * @param {any} value
+ */
+export function selectValue(select, value) {
+    const text = String(value);
+    if (![...select.options].some((o) => o.value === text)) select.add(new Option(text, text));
+    select.value = text;
+}
+
+/**
+ * Reads a URL parameter value as the type of the current (default) value.
+ * @returns {any} the value, or undefined if the text doesn't fit the type
+ */
+function parseAs(text, current) {
+    if (typeof current === "boolean")
+        return text === "true" || text === "" ? true : text === "false" ? false : undefined;
+    if (typeof current === "number") {
+        const value = Number(text);
+        return text.trim() === "" || Number.isNaN(value) ? undefined : value;
+    }
+    if (typeof current === "string")
+        return /^(["']).*\1$/.test(text) ? text.slice(1, -1) : text;
+    return undefined;
+}
+
+/**
+ * The parent object and current value of a setting path, or null if there's no such setting (a group isn't one).
+ * @param {string} path
+ */
+function findSetting(path) {
+    const keys = path.split(".");
+    const key = keys.pop();
+    let parent = Settings;
+    for (const k of keys) {
+        parent = Object.hasOwn(parent, k) ? parent[k] : undefined;
+        if (typeof parent !== "object" || parent === null)
+            return null;
+    }
+    if (!Object.hasOwn(parent, key) || typeof parent[key] === "object")
+        return null;
+    return { parent, key, current: parent[key] };
+}
+
+/**
+ * Applies the parameters whose names are setting paths (contain a dot); other parameters are left alone.
+ * @param {URLSearchParams} params
+ */
+function applyUrlParams(params) {
+    for (const [path, text] of params) {
+        if (!path.includes("."))
+            continue;
+        const setting = findSetting(path);
+        if (setting === null) {
+            console.warn(`Settings: no setting "${path}", URL parameter ignored`);
+            continue;
+        }
+        const value = parseAs(text, setting.current);
+        if (value === undefined) {
+            console.warn(`Settings: "${text}" doesn't fit ${path} (default ${JSON.stringify(setting.current)}), URL parameter ignored`);
+            continue;
+        }
+        setting.parent[setting.key] = value;
+    }
+    if (!Object.hasOwn(Settings.scenarios, Settings.scenario.preset)) {
+        console.warn(`Settings: no scenario "${Settings.scenario.preset}", using galaxy`);
+        Settings.scenario.preset = "galaxy";
+    }
+}
+
+applyUrlParams(new URLSearchParams(self.location.search));

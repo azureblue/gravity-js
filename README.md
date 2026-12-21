@@ -12,13 +12,28 @@ positions to its workers instead.
 
 Needs a WebGPU browser (Chrome/Edge 113+, recent Firefox/Safari). ES modules need a server, so opening the file directly won't work.
 
-Six pages:
+Seven pages:
 - `index.html`: all-pairs O(N²) (exact; heavy-only mode for huge N).
 - `bh.html`: Barnes–Hut O(N log N), fully on the GPU (no CPU tree build).
 - `pm.html`: particle-mesh O(N + G² log G): FFT Poisson solver; millions of bodies, forces smoothed below ~2 cells.
 - `treepm.html`: TreePM: particle-mesh for long range + Barnes–Hut tree for short range (GADGET-style).
 - `cpu.html`: all-pairs on the CPU: C++ compiled to WebAssembly SIMD, one Web Worker per core (WebGPU only draws).
 - `cpu-bh.html`: Barnes–Hut on the CPU, same setup.
+- `cpu-hhs.html`: adaptive time steps on the CPU (hierarchical integrator in WebAssembly, double precision), see
+  `docs/close-encounters.md`.
+
+## Settings
+
+Every tunable value is in `src/settings.js`: the scenario and its seed, each scenario's time step, softening,
+view and η, display, the tools' starting values, and one group per page (body count, θ, grid, threads, the
+adaptive integrator's parameters, ...). The panels start from them. Any of them can be overridden in the URL by
+its path, e.g.
+
+    cpu-hhs.html?scenario.preset=solar&scenario.seed=7&cpuAdaptive.energyAcc=1e-8
+    bh.html?barnesHut.count=131072&barnesHut.theta=0.5&display.trails=true&tools.tool=galaxy
+
+Values are read as the type of the default; unknown paths and values that don't fit are reported in the console.
+`scenario.seed` (0: random) makes a run repeatable.
 
 ## Adding bodies (all pages)
 
@@ -230,6 +245,7 @@ compute vs. render, using timestamp queries.
 - `src/simulation.js`: body buffers (ping-pong positions, in-place velocities), compute dispatch.
 - `src/renderer.js`: additive particles into an `rgba16float` target, then tonemapped to the canvas.
 - `src/camera2d.js`: orthographic pan/zoom camera.
+- `src/settings.js`: all tunable values, with URL overrides.
 - `src/presets.js`: initial conditions (G = 1).
 - `src/timer.js`: GPU timestamp-query timing.
 - `src/bh/`: Barnes–Hut simulation, kernels and page script (reuses the renderer, camera, presets, timer).

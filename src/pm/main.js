@@ -5,6 +5,7 @@ import { Renderer } from '../renderer.js';
 import { Camera2D } from '../camera2d.js';
 import { GpuTimer } from '../timer.js';
 import { PRESETS, generatePreset } from '../presets.js';
+import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '../settings.js';
 import { Toolset } from '../tools.js';
 
 const $ = (id) => document.getElementById(id);
@@ -17,8 +18,6 @@ function formatTime(t) {
 
 // Timer pairs (first step of a frame): 0 = deposit, 1 = FFT solve, 2 = forces; 3 = render.
 const TIMER_DEPOSIT = 0, TIMER_FFT = 1, TIMER_FORCE = 2, TIMER_RENDER = 3;
-// The grid covers a square this many times the preset's view height.
-const BOX_SCALE = 1.6;
 
 function fail(msg) {
   const el = $('error');
@@ -64,31 +63,16 @@ async function init() {
   $('gpu').classList.toggle('warn', software);
 
   // ---------- UI state ----------
-  const ui = {
-    preset: 'galaxy',
-    count: 262144,
-    grid: 512,
-    dt: 0.001,
-    substeps: 4,
-    budget: 10,
-    autoSteps: true,
-    softening: 0.02,
-    G: 1,
-    brightness: 1,
-    size: 1.5,
-    sizeExp: 0, // Size ×: 10^sizeExp
-    trails: false,
-    trailFade: 0.9,
-    paused: false,
-  };
+  const ui = pageSettings('particleMesh');
   let massRef = 1;
   let speedScale = 1;
 
   const presetSel = $('preset');
   for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
-  $('count').value = String(ui.count);
+  presetSel.value = ui.preset;
+  selectValue($('count'), ui.count);
 
-  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), budget: (v) => `${v} ms` , sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), budget: (v) => `${v} ms` , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -106,7 +90,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'budget', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'budget', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   function reset({ fromPreset = true } = {}) {
@@ -117,11 +101,11 @@ async function init() {
       camera.set(p.view);
       refreshAll();
     }
-    const data = generatePreset(ui.preset, ui.count, (Math.random() * 2 ** 31) | 0, { heavyOnly: false });
+    const data = generatePreset(ui.preset, ui.count, scenarioSeed(), { heavyOnly: false });
     const v = p.view;
     sim.load(data.pos, data.vel, {
       G: ui.grid,
-      box: { cx: v.cx, cy: v.cy, size: 2 * v.halfHeight * BOX_SCALE },
+      box: { cx: v.cx, cy: v.cy, size: 2 * v.halfHeight * ui.boxScale },
       heavy: data.heavy,
     });
     renderer.bindSimulation(sim);
@@ -148,7 +132,9 @@ async function init() {
     ui.count = parseInt(e.target.value, 10);
     reset({ fromPreset: false });
   });
+  $('auto').checked = ui.autoSteps;
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
+  selectValue($('grid'), ui.grid);
   $('grid').addEventListener('change', (e) => {
     ui.grid = parseInt(e.target.value, 10);
     reset({ fromPreset: false });
@@ -197,6 +183,12 @@ async function init() {
   // Cost of one step = tree + force of the first step in the frame (GPU-timed).
   let stepMs = 0;
   reset();
+  setTrails(ui.trails);
+  setPaused(ui.paused);
+  if (!ui.panels) {
+    $('panel').classList.add('hidden');
+    tools.toggleHidden();
+  }
 
   function stepsThisFrame() {
     stepMs = timer.ms[TIMER_DEPOSIT] + timer.ms[TIMER_FFT] + timer.ms[TIMER_FORCE];
@@ -231,12 +223,12 @@ async function init() {
       stepsSinceStats += steps;
     }
     renderer.render(encoder, sim, camera, {
-      radius: 0.0025 * ui.size,
+      radius: ui.pointRadius * ui.size,
       minPixels: ui.size * dpr,
-      brightness: 0.35 * ui.brightness * Math.sqrt(16384 / sim.count),
+      brightness: ui.exposure * ui.brightness * Math.sqrt(ui.exposureBodies / sim.count),
       speedScale,
       massRef,
-      sizeScale: 10 ** ui.sizeExp,
+      sizeScale: ui.sizeScale,
       trails: ui.trails,
       trailFade: ui.trailFade,
       timer,

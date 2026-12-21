@@ -6,6 +6,7 @@
 import { Renderer } from '../renderer.js';
 import { Camera2D } from '../camera2d.js';
 import { PRESETS, generatePreset } from '../presets.js';
+import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '../settings.js';
 import { Toolset } from '../tools.js';
 import { grownCapacity } from '../append.js';
 
@@ -24,10 +25,6 @@ function fail(msg) {
   $('panel').classList.add('hidden');
 }
 
-// η per scenario: galaxies of light particles run well (and fast) at 0.05;
-// few-body systems want 0.01.
-const ETA = { galaxy: 0.05, collision: 0.05, collapse: 0.05, protoplanetary: 0.02, solar: 0.01 };
-const FRAME_BUDGET_MS = 30; // aim for about this much stepping per request
 
 async function init() {
   if (!navigator.gpu) {
@@ -69,37 +66,24 @@ async function init() {
   }
   const cores = navigator.hardwareConcurrency || 4;
   const threadSel = $('threads');
-  for (let t = 1; t <= (threadedModule ? cores : 1); t++) threadSel.add(new Option(String(t), String(t), false, t === (threadedModule ? cores : 1)));
+  const maxThreads = threadedModule ? cores : 1;
+  const startThreads = threadCount(Settings.cpuAdaptive.threads, maxThreads);
+  for (let t = 1; t <= maxThreads; t++) threadSel.add(new Option(String(t), String(t), false, t === startThreads));
   threadSel.disabled = !threadedModule;
   $('gpu').textContent = `CPU: WebAssembly SIMD128 · double-precision state · ` +
     (threadedModule ? `up to ${cores} threads` : '1 thread (run serve.py for threads)');
 
   // ---------- UI state ----------
-  const ui = {
-    preset: 'galaxy',
-    count: 16384,
-    integrator: 'adaptive',
-    eta: 0.05,
-    energyAcc: 1e-6,
-    theta: 0.5,
-    dt: 0.001,
-    substeps: 2,
-    softening: 0.02,
-    G: 1,
-    brightness: 1,
-    size: 1.5,
-    sizeExp: 0, // Size ×: 10^sizeExp
-    trails: false,
-    trailFade: 0.9,
-    paused: false,
-  };
+  const ui = pageSettings('cpuAdaptive');
   let massRef = 1;
   let speedScale = 1;
 
   const presetSel = $('preset');
   for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
+  presetSel.value = ui.preset;
+  selectValue($('count'), ui.count);
 
-  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2), energyAcc: (v) => v.toExponential(0), sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), theta: (v) => v.toFixed(2), eta: (v) => v.toPrecision(2), energyAcc: (v) => v.toExponential(0), sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -117,7 +101,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['eta', 'energyAcc', 'dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
+  const refresh = ['eta', 'energyAcc', 'dt', 'substeps', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   // ---------- Worker ----------
@@ -148,7 +132,6 @@ async function init() {
   let last = { interactions: 0, deepest: 0, fastBodies: 0, arenaBytes: 0 };
   let E0 = null, E = null;
   let lastEnergyAt = 0;
-  const ENERGY_MAX_N = 4096; // energy is an O(n^2) sum: only for small systems
 
   // Render buffers, grown with headroom.
   let gpuCapacity = 0;
@@ -195,11 +178,11 @@ async function init() {
     if (fromPreset) {
       ui.dt = p.dt;
       ui.softening = p.softening;
-      ui.eta = ETA[ui.preset] ?? 0.02;
+      ui.eta = p.eta;
       camera.set(p.view);
       refreshAll();
     }
-    const data = generatePreset(ui.preset, ui.count, (Math.random() * 2 ** 31) | 0, { heavyOnly: false });
+    const data = generatePreset(ui.preset, ui.count, scenarioSeed(), { heavyOnly: false });
     pos = data.pos;
     vel = data.vel;
     n = pos.length / 4;
@@ -229,10 +212,10 @@ async function init() {
       eps2: Math.max(ui.softening ** 2, 1e-12),
       eta: ui.eta,
       theta: ui.theta,
-      maxDepth: 40,
-      treeMin: 64,
-      groupSize: 32,
-      leafSize: 8,
+      maxDepth: ui.maxDepth,
+      treeMin: ui.treeMin,
+      groupSize: ui.groupSize,
+      leafSize: ui.leafSize,
       energyAcc: ui.energyAcc,
     };
   }
@@ -244,7 +227,7 @@ async function init() {
     const gen = generation;
     const steps = Math.max(1, Math.min(ui.substeps - stepsThisFrame, stepsPerRequest));
     const now = performance.now();
-    const wantEnergy = n <= ENERGY_MAX_N && now - lastEnergyAt > 500;
+    const wantEnergy = n <= ui.energyMaxBodies && now - lastEnergyAt > 500;
     if (wantEnergy) lastEnergyAt = now;
     const id = ++requestId; // a reply to a request from before a reset is dropped
     worker.onmessage = (e) => {
@@ -260,7 +243,7 @@ async function init() {
   function onStepped(r) {
     const ema = (old, v) => (old ? old + 0.2 * (v - old) : v);
     msPerStep = ema(msPerStep, r.ms / r.steps);
-    stepsPerRequest = Math.max(1, Math.floor(FRAME_BUDGET_MS / Math.max(msPerStep, 0.01)));
+    stepsPerRequest = Math.max(1, Math.floor(ui.frameBudget / Math.max(msPerStep, 0.01)));
     last = {
       interactions: r.stats.interactions / r.steps,
       deepest: r.stats.deepest,
@@ -270,7 +253,7 @@ async function init() {
     if (r.energy !== null) {
       E = r.energy;
       if (E0 === null) E0 = E;
-    } else if (r.n > ENERGY_MAX_N) {
+    } else if (r.n > ui.energyMaxBodies) {
       E0 = E = null;
     }
     // Bodies added while this step ran are not in its reply yet: keep drawing them.
@@ -317,6 +300,8 @@ async function init() {
     msPerStep = 0;
     stepsPerRequest = 1;
   });
+  $('integrator').value = ui.integrator;
+  $('eta').disabled = $('energyAcc').disabled = ui.integrator !== 'adaptive';
   $('integrator').addEventListener('change', (e) => {
     ui.integrator = e.target.value;
     $('eta').disabled = $('energyAcc').disabled = ui.integrator !== 'adaptive';
@@ -353,6 +338,11 @@ async function init() {
   // ---------- Main loop ----------
   reset();
   setTrails(ui.trails);
+  setPaused(ui.paused);
+  if (!ui.panels) {
+    $('panel').classList.add('hidden');
+    tools.toggleHidden();
+  }
 
   const statsEl = $('stats');
   let frames = 0;
@@ -376,12 +366,12 @@ async function init() {
     }
     const encoder = device.createCommandEncoder();
     renderer.render(encoder, view, camera, {
-      radius: 0.0025 * ui.size,
+      radius: ui.pointRadius * ui.size,
       minPixels: ui.size * dpr,
-      brightness: 0.35 * ui.brightness * Math.sqrt(16384 / n),
+      brightness: ui.exposure * ui.brightness * Math.sqrt(ui.exposureBodies / n),
       speedScale,
       massRef,
-      sizeScale: 10 ** ui.sizeExp,
+      sizeScale: ui.sizeScale,
       trails: ui.trails,
       trailFade: ui.trailFade,
     });
@@ -396,7 +386,7 @@ async function init() {
       const fps = (frames * 1000) / elapsed;
       const sps = (stepsSinceStats * 1000) / elapsed;
       const adaptive = ui.integrator === 'adaptive';
-      const drift = E0 !== null && E !== null && E0 !== 0 ? Math.abs((E - E0) / E0).toExponential(1) : n > ENERGY_MAX_N ? `(n > ${ENERGY_MAX_N})` : '…';
+      const drift = E0 !== null && E !== null && E0 !== 0 ? Math.abs((E - E0) / E0).toExponential(1) : n > ui.energyMaxBodies ? `(n > ${ui.energyMaxBodies})` : '…';
       statsEl.textContent =
         `FPS          ${fps.toFixed(1)}\n` +
         `Bodies       ${n.toLocaleString()}\n` +

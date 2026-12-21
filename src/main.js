@@ -4,6 +4,7 @@ import { Camera2D } from './camera2d.js';
 import { GpuTimer } from './timer.js';
 import { Autotuner } from './autotune.js';
 import { PRESETS, generatePreset } from './presets.js';
+import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from './settings.js';
 import { Toolset } from './tools.js';
 
 const $ = (id) => document.getElementById(id);
@@ -59,30 +60,17 @@ async function init() {
   $('gpu').classList.toggle('warn', software);
 
   // ---------- UI state ----------
-  const ui = {
-    preset: 'galaxy',
-    count: 16384,
-    dt: 0.001,
-    substeps: 4,
-    budget: 10, // ms of GPU compute per frame when autoSteps is on
-    autoSteps: true,
-    softening: 0.02,
-    G: 1,
-    brightness: 1,
-    size: 1.5,
-    sizeExp: 0, // Size ×: 10^sizeExp
-    trails: false,
-    trailFade: 0.9,
-    paused: false,
-    heavyOnly: false,
-  };
+  const ui = pageSettings('allPairs');
+  ui.heavyOnly = PRESETS[ui.preset].heavyOnly;
   let massRef = 1;
   let speedScale = 1;
 
   const presetSel = $('preset');
   for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
+  presetSel.value = ui.preset;
+  selectValue($('count'), ui.count);
 
-  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), budget: (v) => `${v} ms` , sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), budget: (v) => `${v} ms` , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -100,7 +88,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'budget', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'budget', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   function reset({ fromPreset = true } = {}) {
@@ -111,7 +99,7 @@ async function init() {
       camera.set(p.view);
       refreshAll();
     }
-    const data = generatePreset(ui.preset, ui.count, (Math.random() * 2 ** 31) | 0, { heavyOnly: ui.heavyOnly });
+    const data = generatePreset(ui.preset, ui.count, scenarioSeed(), { heavyOnly: ui.heavyOnly });
     sim.load(data.pos, data.vel, data.heavy);
     timer.resetStepCost();
     tuner.reset(); // the best kernel depends on body count and mode
@@ -166,14 +154,20 @@ async function init() {
   for (const wg of [64, 128, 256]) for (const bpt of [1, 2, 4]) kernels.push({ label: `${wg} × ${bpt}`, wg, bpt });
   const tuner = new Autotuner(kernels, { fallback: kernels.findIndex((k) => k.wg === 256 && k.bpt === 1), enabled: timer.enabled });
   timer.onSample = (tag, raw, steps) => steps > 0 && tuner.record(tag, raw[0] / steps);
-  let kernelChoice = 'auto';
   kernels.forEach((k, i) => $('kernel').add(new Option(k.label, String(i))));
+  // The kernel setting: "auto" or "256x1" (workgroup size x bodies per thread).
+  const fixedKernel = kernels.findIndex((k) => `${k.wg}x${k.bpt}` === ui.kernel.replace(/\s|×/g, 'x').replace(/x+/g, 'x'));
+  if (ui.kernel !== 'auto' && fixedKernel < 0) console.warn(`Settings: no kernel "${ui.kernel}", using auto`);
+  let kernelChoice = fixedKernel < 0 ? 'auto' : String(fixedKernel);
+  $('kernel').value = kernelChoice;
+  if (fixedKernel >= 0) sim.setKernel(kernels[fixedKernel].wg, kernels[fixedKernel].bpt);
   $('kernel').addEventListener('change', (e) => {
     kernelChoice = e.target.value;
     if (kernelChoice === 'auto') tuner.reset();
     else sim.setKernel(kernels[+kernelChoice].wg, kernels[+kernelChoice].bpt);
     timer.resetStepCost();
   });
+  $('auto').checked = ui.autoSteps;
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
   if (!timer.enabled) {
     // Auto needs GPU timestamps.
@@ -218,9 +212,15 @@ async function init() {
   });
 
   // ---------- Main loop ----------
+  $('mode').value = ui.heavyOnly ? 'heavy' : 'all';
   updateCountOptions();
   reset();
   setTrails(ui.trails);
+  setPaused(ui.paused);
+  if (!ui.panels) {
+    $('panel').classList.add('hidden');
+    tools.toggleHidden();
+  }
 
   const statsEl = $('stats');
   let frames = 0;
@@ -270,13 +270,13 @@ async function init() {
       stepsSinceStats += steps;
     }
     renderer.render(encoder, sim, camera, {
-      radius: 0.0025 * ui.size,
+      radius: ui.pointRadius * ui.size,
       minPixels: ui.size * dpr,
       // Keep overall image brightness roughly independent of body count.
-      brightness: 0.35 * ui.brightness * Math.sqrt(16384 / sim.count),
+      brightness: ui.exposure * ui.brightness * Math.sqrt(ui.exposureBodies / sim.count),
       speedScale,
       massRef,
-      sizeScale: 10 ** ui.sizeExp,
+      sizeScale: ui.sizeScale,
       trails: ui.trails,
       trailFade: ui.trailFade,
       timer,

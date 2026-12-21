@@ -6,6 +6,7 @@ import { Camera2D } from '../camera2d.js';
 import { GpuTimer } from '../timer.js';
 import { Autotuner } from '../autotune.js';
 import { PRESETS, generatePreset } from '../presets.js';
+import { Settings, pageSettings, scenarioSeed, selectValue, threadCount } from '../settings.js';
 import { Toolset } from '../tools.js';
 
 const $ = (id) => document.getElementById(id);
@@ -63,32 +64,16 @@ async function init() {
   $('gpu').classList.toggle('warn', software);
 
   // ---------- UI state ----------
-  const ui = {
-    preset: 'galaxy',
-    count: 32768,
-    dt: 0.001,
-    substeps: 4,
-    budget: 10,
-    autoSteps: true,
-    theta: 0.8,
-    traversal: 'auto',
-    softening: 0.02,
-    G: 1,
-    brightness: 1,
-    size: 1.5,
-    sizeExp: 0, // Size ×: 10^sizeExp
-    trails: false,
-    trailFade: 0.9,
-    paused: false,
-  };
+  const ui = pageSettings('barnesHut');
   let massRef = 1;
   let speedScale = 1;
 
   const presetSel = $('preset');
   for (const [key, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.name, key));
-  $('count').value = String(ui.count);
+  presetSel.value = ui.preset;
+  selectValue($('count'), ui.count);
 
-  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), budget: (v) => `${v} ms`, theta: (v) => v.toFixed(2) , sizeExp: (v) => `×${(10 ** v).toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
+  const fmt = { dt: (v) => v.toFixed(4), softening: (v) => v.toPrecision(2), budget: (v) => `${v} ms`, theta: (v) => v.toFixed(2) , sizeScale: (v) => `×${v.toPrecision(3).replace(/\.0+$|(\.\d*?)0+$/, '$1')}` };
   // Sliders with data-log move the exponent: the value is 10^slider.
   function bindSlider(id) {
     const input = $(id);
@@ -106,7 +91,7 @@ async function init() {
     });
     return sync;
   }
-  const refresh = ['dt', 'substeps', 'budget', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeExp', 'trailFade'].map(bindSlider);
+  const refresh = ['dt', 'substeps', 'budget', 'theta', 'softening', 'G', 'brightness', 'size', 'sizeScale', 'trailFade'].map(bindSlider);
   const refreshAll = () => refresh.forEach((f) => f());
 
   function reset({ fromPreset = true } = {}) {
@@ -117,7 +102,7 @@ async function init() {
       camera.set(p.view);
       refreshAll();
     }
-    const data = generatePreset(ui.preset, ui.count, (Math.random() * 2 ** 31) | 0, { heavyOnly: false });
+    const data = generatePreset(ui.preset, ui.count, scenarioSeed(), { heavyOnly: false });
     sim.load(data.pos, data.vel);
     renderer.bindSimulation(sim);
     massRef = data.massRef;
@@ -145,6 +130,7 @@ async function init() {
     ui.count = parseInt(e.target.value, 10);
     reset({ fromPreset: false });
   });
+  $('auto').checked = ui.autoSteps;
   $('auto').addEventListener('change', (e) => (ui.autoSteps = e.target.checked));
   // Traversal variants: which is fastest depends on the GPU (divergence,
   // scratch memory, shared-memory atomics), so it is measured, not assumed.
@@ -156,6 +142,7 @@ async function init() {
   const fixed = { ropes: variants[2], stack: variants[4], group: variants[5] };
   const tuner = new Autotuner(variants, { fallback: 2, enabled: timer.enabled });
   timer.onSample = (tag, raw, steps) => steps > 0 && tuner.record(tag, raw[TIMER_FORCE]);
+  $('traversal').value = ui.traversal;
   $('traversal').addEventListener('change', (e) => {
     ui.traversal = e.target.value;
     if (ui.traversal === 'auto') tuner.reset();
@@ -205,6 +192,12 @@ async function init() {
   // Cost of one step = tree + force of the first step in the frame (GPU-timed).
   let stepMs = 0;
   reset();
+  setTrails(ui.trails);
+  setPaused(ui.paused);
+  if (!ui.panels) {
+    $('panel').classList.add('hidden');
+    tools.toggleHidden();
+  }
 
   function stepsThisFrame() {
     stepMs = timer.ms[TIMER_TREE] + timer.ms[TIMER_FORCE];
@@ -246,12 +239,12 @@ async function init() {
       if (wantStats) statsRequested = sim.requestStats(encoder);
     }
     renderer.render(encoder, sim, camera, {
-      radius: 0.0025 * ui.size,
+      radius: ui.pointRadius * ui.size,
       minPixels: ui.size * dpr,
-      brightness: 0.35 * ui.brightness * Math.sqrt(16384 / sim.count),
+      brightness: ui.exposure * ui.brightness * Math.sqrt(ui.exposureBodies / sim.count),
       speedScale,
       massRef,
-      sizeScale: 10 ** ui.sizeExp,
+      sizeScale: ui.sizeScale,
       trails: ui.trails,
       trailFade: ui.trailFade,
       timer,

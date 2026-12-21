@@ -13,6 +13,7 @@
 // The page supplies onAdd(pos, vel): Float32Arrays of (x, y, z, m) and
 // (vx, vy, vz, w), 4 floats per new body. An overlay canvas shows previews.
 import { makeGalaxy, TYPE } from './presets.js';
+import { Settings } from './settings.js';
 
 // Body types (drawing only; stored in vel.w).
 const TYPES = [
@@ -69,6 +70,8 @@ const BODY_PRESETS = [
 
 // Parameters per tool. log: the slider moves the exponent (value = 10^slider).
 // mass: show the mass references and a "≈ ..." readout under the slider.
+// The starting values are Settings.tools (settings.js); value here is only the
+// slider/option form of a value that has no setting.
 const PARAMS = {
   body: [
     { id: 'like', label: 'Like', options: [['', 'Custom'], ...BODY_PRESETS.map((b, i) => [String(i), b.name])], value: '', title: 'Sets type and mass together' },
@@ -130,8 +133,28 @@ function fmt(v) {
   if (v === 0) return '0';
   const a = Math.abs(v);
   if (a >= 1000) return v.toFixed(0);
-  if (a >= 1) return v.toPrecision(3).replace(/\.?0+$/, '');
+  if (a >= 1) return v.toPrecision(3).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
   return v.toExponential(1).replace('e-', 'e−');
+}
+
+// A parameter's starting value from Settings.tools, in the form the panel keeps
+// (option values are strings, log sliders hold the exponent).
+function startValue(tool, p) {
+  const v = Settings.tools[tool]?.[p.id];
+  if (v === undefined) return p.value;
+  let value;
+  if (p.id === 'type') value = TYPE[v] === undefined ? undefined : String(TYPE[v]);
+  else if (p.id === 'like') {
+    const i = BODY_PRESETS.findIndex((b) => b.name.toLowerCase().startsWith(v.toLowerCase()));
+    value = v === '' ? '' : i < 0 ? undefined : String(i);
+  }
+  else if (p.options) value = p.options.some(([o]) => o === String(v)) ? String(v) : undefined;
+  else value = p.log ? (v > 0 ? Math.log10(v) : undefined) : v;
+  if (value === undefined) {
+    console.warn(`Settings: ${JSON.stringify(v)} doesn't fit tools.${tool}.${p.id}`);
+    return p.value;
+  }
+  return value;
 }
 
 export class Toolset {
@@ -147,7 +170,12 @@ export class Toolset {
     this.tool = 'navigate';
     this.values = {};
     for (const [tool, params] of Object.entries(PARAMS)) {
-      this.values[tool] = Object.fromEntries(params.map((p) => [p.id, p.value]));
+      this.values[tool] = Object.fromEntries(params.map((p) => [p.id, startValue(tool, p)]));
+    }
+    const like = this.values.body.like; // a body preset sets type and mass
+    if (like !== '') {
+      this.values.body.type = String(BODY_PRESETS[+like].type);
+      this.values.body.mass = Math.log10(BODY_PRESETS[+like].m);
     }
     this.pointer = null; // { x, y } CSS px of the last pointer position
     this.action = null; // current drag: { kind, ... }
@@ -189,7 +217,9 @@ export class Toolset {
     this.hint.className = 'hint';
     panel.appendChild(this.hint);
     document.body.appendChild(panel);
-    this.select('navigate');
+    const tool = Settings.tools.tool;
+    if (!TOOLS.some((t) => t.id === tool)) console.warn(`Settings: no tool "${tool}"`);
+    this.select(TOOLS.some((t) => t.id === tool) ? tool : 'navigate');
   }
 
   select(tool) {
